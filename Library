@@ -216,9 +216,9 @@ do
         },
 
         Folders = {
-            Directory = 'scriptname',
-            Configs = 'scriptname/Configs',
-            Assets = 'scriptname/Assets',
+            Directory = 'Tide',
+            Configs = 'Tide/Configs',
+            Assets = 'Tide/Assets',
         },
 
         Images = { -- you're welcome to reupload the images and replace it with your own links
