@@ -519,11 +519,11 @@ do
     end
 
     Library.DrawGradientLine = function(self, Owner, Place, Z, Segments)
-        Segments = Segments or 32
+        Segments = Segments or 96
 
         for Index = 1, Segments do
             local Offset = math.abs((Index - 0.5) / Segments - 0.5) * 2
-            local Opacity = MathMax(0.03, 1 - Offset ^ 1.5)
+            local Opacity = MathMax(0.03, (math.cos(Offset * math.pi) + 1) / 2)
 
             self:DrawRect(Owner, function(x, y, w, O)
                 local X, Y, W, H = Place(x, y, w, O)
@@ -1344,12 +1344,19 @@ do
             return Vector2New(x, y), Vector2New(w, 1)
         end, Th('Outline'), 0)
 
+        local Columns = MathMax(1, #Box.Holder.ColumnsData)
+        local Segments = MathClamp(
+            MathFloor(((Box.Window.Width - 164 - 4 * (Columns - 1)) / Columns) / 2),
+            24,
+            160
+        )
+
         self:DrawGradientLine(Box, function(x, y, w)
             if not Top(y) then
                 return nil
             end
-            return x, y, w, 2
-        end, 0)
+            return x, y, w, 1
+        end, 0, Segments)
 
         self:DrawRect(Box, function(x, y, w)
             local By = y + Box.Height - 1
@@ -1803,22 +1810,30 @@ do
 
         Page.Glow = Page.Active and 1 or 0
 
-        for Index = 1, 14 do
+        local Fade = 48
+        for Index = 1, Fade do
             local Segment = Library:DrawRect(Page, function(x, y)
-                local Width = 136 / 14
-                return Vector2New(x + 6 + MathFloor((Index - 1) * Width), y + 1), Vector2New(math.ceil(Width), 20)
+                local Left = x + 6 + MathFloor((Index - 1) * 136 / Fade)
+                local Right = x + 6 + MathFloor(Index * 136 / Fade)
+                return Vector2New(Left, y + 1), Vector2New(MathMax(1, Right - Left), 20)
             end, Th('Accent'), 0)
 
+            local Profile = (math.cos(((Index - 0.5) / Fade) * math.pi) + 1) / 2
             Segment.OpacityFn = function()
-                return (Page.Glow or 0) * 0.17 * (1 - (Index - 1) / 14)
+                return (Page.Glow or 0) * 0.18 * Profile
             end
         end
 
-        local Bar = Library:DrawRect(Page, function(x, y)
-            return Vector2New(x + 4, y + 2), Vector2New(2, 18)
-        end, Th('Accent'), 1)
-        Bar.OpacityFn = function()
-            return Page.Glow or 0
+        for Index = 1, 20 do
+            local Segment = Library:DrawRect(Page, function(x, y)
+                return Vector2New(x + 4, y + Index), Vector2New(1, 1)
+            end, Th('Accent'), 1)
+
+            local Offset = math.abs((Index - 0.5) / 20 - 0.5) * 2
+            local Profile = (math.cos(Offset * math.pi) + 1) / 2
+            Segment.OpacityFn = function()
+                return (Page.Glow or 0) * Profile
+            end
         end
 
         local PageTextPlace = function(x, y)
@@ -1885,18 +1900,6 @@ do
         local VerticalHeight = function()
             return Page.SubPages[#Page.SubPages] == Sub and 10 or 18
         end
-
-        local Glow = Library:DrawRect(Sub, function(x, y)
-            return Vector2New(x + 13, y), Vector2New(3, VerticalHeight())
-        end, Th('Accent'), 0)
-        Glow.OpacityFn = function()
-            return (Sub.Glow or 0) * 0.3
-        end
-
-        local GlowHorizontal = Library:DrawRect(Sub, function(x, y)
-            return Vector2New(x + 14, y + 8), Vector2New(10, 3)
-        end, Th('Accent'), 0)
-        GlowHorizontal.OpacityFn = Glow.OpacityFn
 
         Library:DrawRect(Sub, function(x, y)
             return Vector2New(x + 14, y), Vector2New(1, VerticalHeight())
@@ -2937,7 +2940,7 @@ do
             return self.Picker
         end
 
-        local PW, PH = 152, 112
+        local PW, PH = 164, 124
 
         local Picker = {
             Window = Window,
@@ -2945,8 +2948,8 @@ do
             BaseZ = 600,
             X = 0,
             Y = 0,
-            Width = 188,
-            Height = 210,
+            Width = 200,
+            Height = 214,
             Open = false,
             Shown = false,
             Class = 'Picker',
@@ -2961,7 +2964,7 @@ do
             BaseZ = 600,
             X = 0,
             Y = 0,
-            Width = 188,
+            Width = 200,
             Shown = false,
             Class = 'PickerMarkers',
         }
@@ -2970,6 +2973,16 @@ do
 
         local Target = function()
             return Picker.Target
+        end
+
+        local AlphaOn = function()
+            local T = Picker.Target
+            return T and T.UseAlpha
+        end
+
+        -- y of the bottom row (hex field + copy button)
+        local Row = function()
+            return AlphaOn() and 188 or 152
         end
 
         local HexString = function(T)
@@ -3016,8 +3029,8 @@ do
             return Vector2New(x + 1, y + 1), Vector2New(w - 2, Picker.Height - 2)
         end, Th('Background'), 1)
         self:DrawGradientLine(Picker, function(x, y, w)
-            return x + 1, y + 1, w - 2, 2
-        end, 2)
+            return x + 1, y + 1, w - 2, 1
+        end, 2, 100)
 
         local Title
         Title = self:DrawText(Picker, '', function(x, y)
@@ -3054,106 +3067,87 @@ do
 
         -- hue bar
         self:DrawRect(Picker, function(x, y)
-            return Vector2New(x + 167, y + 21), Vector2New(14, PH + 2)
+            return Vector2New(x + 178, y + 21), Vector2New(14, PH + 2)
         end, Th('Outline'), 2)
 
-        for Index = 1, 56 do
+        for Index = 1, PH / 2 do
             self:DrawRect(Picker, function(x, y)
-                return Vector2New(x + 168, y + 22 + (Index - 1) * 2), Vector2New(12, 2)
+                return Vector2New(x + 179, y + 22 + (Index - 1) * 2), Vector2New(12, 2)
             end, function()
-                return FromHSV((Index - 0.5) / 56, 1, 1)
+                return FromHSV((Index - 0.5) / (PH / 2), 1, 1)
             end, 3)
         end
 
-        -- copy / paste buttons
+        -- hex field + copy button
         local Flash
 
-        local MakeButton = function(Id, Label, Rx, Rw, Action)
-            self:DrawRect(Picker, function(x, y)
-                return Vector2New(x + Rx, y + 162), Vector2New(Rw, 16)
-            end, Th('Outline'), 2)
-
-            self:DrawRect(Picker, function(x, y)
-                return Vector2New(x + Rx + 1, y + 163), Vector2New(Rw - 2, 14)
-            end, function()
-                if Flash == Id then
-                    return Library.Theme.Accent
-                elseif Picker.Hover == Id then
-                    return Library.Theme['Hovered Element']
-                end
-                return Library.Theme.Element
-            end, 3)
-
-            self:DrawText(Picker, Label, function(x, y)
-                return Vector2New(x + Rx + Rw / 2, y + 163)
-            end, function()
-                if Flash == Id then
-                    return Library.Theme.Background
-                end
-                return Picker.Hover == Id and Library.Theme.Text or Library.Theme['Text Dim']
-            end, 4, { Center = true })
-
-            self:AddHit(Picker, function()
-                return Picker.X + Rx, Picker.Y + 162, Rw, 16
-            end, {
-                Z = 5,
-                Down = function()
-                    Flash = Id
-                    Library:Recolor(Picker)
-                    task.delay(0.12, function()
-                        Flash = nil
-                        if not Library.Unloaded then
-                            Library:Recolor(Picker)
-                        end
-                    end)
-                    Action()
-                end,
-                Enter = function()
-                    Picker.Hover = Id
-                    Library:Recolor(Picker)
-                end,
-                Leave = function()
-                    Picker.Hover = nil
-                    Library:Recolor(Picker)
-                end,
-            })
-        end
-
-        MakeButton('copy', 'copy', 8, 84, function()
-            local T = Picker.Target
-            if not T then
-                return
-            end
-
-            if setclipboard then
-                setclipboard(HexString(T))
-                Library:Notification('Copied ' .. HexString(T), 2)
-            else
-                Library:Notification('Your executor has no setclipboard', 3, FromRGB(255, 0, 0))
-            end
-        end)
-
-        MakeButton('paste', 'paste', 96, 84, function()
-            if getclipboard then
-                local Success, Clip = pcall(getclipboard)
-                if Success and type(Clip) == 'string' then
-                    ParseHex(Clip)
-                end
-            else
-                Library:Notification('Your executor has no getclipboard', 3, FromRGB(255, 0, 0))
-            end
-        end)
-
-        -- hex field
         self:DrawRect(Picker, function(x, y)
-            return Vector2New(x + 8, y + 184), Vector2New(172, 18)
+            return Vector2New(x + 8, y + Row()), Vector2New(124, 18)
         end, function()
             local Typing = Library.Typing
             return (Typing and Typing.Owner == Markers) and Library.Theme.Accent or Library.Theme.Outline
         end, 2)
         self:DrawRect(Picker, function(x, y)
-            return Vector2New(x + 9, y + 185), Vector2New(170, 16)
+            return Vector2New(x + 9, y + Row() + 1), Vector2New(122, 16)
         end, Th('Element'), 3)
+
+        self:DrawRect(Picker, function(x, y)
+            return Vector2New(x + 136, y + Row()), Vector2New(56, 18)
+        end, Th('Outline'), 2)
+        self:DrawRect(Picker, function(x, y)
+            return Vector2New(x + 137, y + Row() + 1), Vector2New(54, 16)
+        end, function()
+            if Flash then
+                return Library.Theme.Accent
+            elseif Picker.Hover == 'copy' then
+                return Library.Theme['Hovered Element']
+            end
+            return Library.Theme.Element
+        end, 3)
+        self:DrawText(Picker, 'copy', function(x, y)
+            return Vector2New(x + 164, y + Row() + 2)
+        end, function()
+            if Flash then
+                return Library.Theme.Background
+            end
+            return Picker.Hover == 'copy' and Library.Theme.Text or Library.Theme['Text Dim']
+        end, 4, { Center = true })
+
+        self:AddHit(Picker, function()
+            return Picker.X + 136, Picker.Y + Row(), 56, 18
+        end, {
+            Z = 5,
+            Down = function()
+                local T = Picker.Target
+                if not T then
+                    return
+                end
+
+                Flash = true
+                Library:Recolor(Picker)
+                task.delay(0.12, function()
+                    Flash = nil
+                    if not Library.Unloaded then
+                        Library:Recolor(Picker)
+                    end
+                end)
+
+                if setclipboard then
+                    setclipboard(HexString(T))
+                    Library:Notification('Copied ' .. HexString(T), 2)
+                else
+                    Library:Notification('Your executor has no setclipboard', 3, FromRGB(255, 0, 0))
+                end
+            end,
+            Enter = function()
+                Picker.Hover = 'copy'
+                Library:Recolor(Picker)
+            end,
+            Leave = function()
+                Picker.Hover = nil
+                Library:Recolor(Picker)
+            end,
+        })
 
         -- dynamic parts
         self:Draw(Markers, 'Circle', { NumSides = 16, Radius = 4, Thickness = 1, Filled = false }, function(x, y)
@@ -3181,7 +3175,7 @@ do
             if not T then
                 return nil
             end
-            return Vector2New(x + 166, y + 22 + T.Hue * (PH - 2) - 1), Vector2New(16, 4)
+            return Vector2New(x + 177, y + 22 + T.Hue * (PH - 2) - 1), Vector2New(16, 4)
         end, function()
             return FromRGB(0, 0, 0)
         end, 6)
@@ -3190,50 +3184,67 @@ do
             if not T then
                 return nil
             end
-            return Vector2New(x + 167, y + 22 + T.Hue * (PH - 2)), Vector2New(14, 2)
+            return Vector2New(x + 178, y + 22 + T.Hue * (PH - 2)), Vector2New(14, 2)
         end, function()
             return FromRGB(255, 255, 255)
         end, 7)
 
-        local AlphaOn = function()
+        -- transparency slider
+        self:DrawText(Markers, 'transparency', function(x, y)
+            if not AlphaOn() then
+                return nil
+            end
+            return Vector2New(x + 8, y + 150)
+        end, Th('Text Dim'), 3)
+
+        local AlphaValue
+        AlphaValue = self:DrawText(Markers, '', function(x, y)
             local T = Target()
-            return T and T.UseAlpha
-        end
+            if not T or not T.UseAlpha then
+                return nil
+            end
+
+            local Text = MathFloor(T.Alpha * 100 + 0.5) .. '%'
+            AlphaValue.D.Text = Text
+            return Vector2New(x + 8 + PW - Library:TextWidth(Text), y + 150)
+        end, Th('Text'), 3)
 
         self:DrawRect(Markers, function(x, y)
             if not AlphaOn() then
                 return nil
             end
-            return Vector2New(x + 7, y + 141), Vector2New(PW + 2, 14)
+            return Vector2New(x + 7, y + 166), Vector2New(PW + 2, 13)
         end, Th('Outline'), 2)
 
         self:DrawRect(Markers, function(x, y)
             if not AlphaOn() then
                 return nil
             end
-            return Vector2New(x + 8, y + 142), Vector2New(PW, 12)
-        end, function()
-            local T = Target()
-            return T and T.Color or FromRGB(255, 255, 255)
-        end, 3)
-
-        for Index = 1, 76 do
-            self:DrawRect(Markers, function(x, y)
-                if not AlphaOn() then
-                    return nil
-                end
-                return Vector2New(x + 8 + (Index - 1) * 2, y + 142), Vector2New(2, 12)
-            end, function()
-                return FromRGB(18, 18, 18)
-            end, 4, { Transparency = MathMax(0.03, (Index - 0.5) / 76) })
-        end
+            return Vector2New(x + 8, y + 167), Vector2New(PW, 11)
+        end, Th('Element'), 3)
 
         self:DrawRect(Markers, function(x, y)
             local T = Target()
             if not T or not T.UseAlpha then
                 return nil
             end
-            return Vector2New(x + 8 + T.Alpha * (PW - 2) - 1, y + 140), Vector2New(4, 16)
+
+            local Width = MathFloor(PW * T.Alpha)
+            if Width < 1 then
+                return nil
+            end
+            return Vector2New(x + 8, y + 167), Vector2New(Width, 11)
+        end, function()
+            local T = Target()
+            return T and T.Color or FromRGB(255, 255, 255)
+        end, 4)
+
+        self:DrawRect(Markers, function(x, y)
+            local T = Target()
+            if not T or not T.UseAlpha then
+                return nil
+            end
+            return Vector2New(x + 8 + T.Alpha * (PW - 2) - 1, y + 165), Vector2New(4, 15)
         end, function()
             return FromRGB(0, 0, 0)
         end, 6)
@@ -3242,16 +3253,22 @@ do
             if not T or not T.UseAlpha then
                 return nil
             end
-            return Vector2New(x + 8 + T.Alpha * (PW - 2), y + 141), Vector2New(2, 14)
+            return Vector2New(x + 8 + T.Alpha * (PW - 2), y + 166), Vector2New(2, 13)
         end, function()
             return FromRGB(255, 255, 255)
         end, 7)
 
         self:DrawRect(Markers, function(x, y)
-            return Vector2New(x + 167, y + 141), Vector2New(14, 14)
+            if not AlphaOn() then
+                return nil
+            end
+            return Vector2New(x + 178, y + 166), Vector2New(14, 13)
         end, Th('Outline'), 2)
         self:DrawRect(Markers, function(x, y)
-            return Vector2New(x + 168, y + 142), Vector2New(12, 12)
+            if not AlphaOn() then
+                return nil
+            end
+            return Vector2New(x + 179, y + 167), Vector2New(12, 11)
         end, function()
             return Picker.Target and Picker.Target.Color or FromRGB(255, 255, 255)
         end, 3)
@@ -3270,14 +3287,14 @@ do
                 Hex.D.Text = HexString(T)
             end
 
-            return Vector2New(x + 14, y + 186)
+            return Vector2New(x + 14, y + Row() + 2)
         end, function()
             local Typing = Library.Typing
             return (Typing and Typing.Owner == Markers) and Library.Theme.Accent or Library.Theme.Text
         end, 4)
 
         self:AddHit(Markers, function()
-            return Picker.X + 8, Picker.Y + 184, 172, 18
+            return Picker.X + 8, Picker.Y + Row(), 124, 18
         end, {
             Z = 5,
             Down = function()
@@ -3307,6 +3324,7 @@ do
             Picker.Hue = T.Hue
             Base.D.Color = Base.Color()
             Library:Update(Markers)
+            Library:Recolor(Picker)
         end
 
         function Picker:Show(NewTarget, Parent)
@@ -3322,15 +3340,23 @@ do
         Picker.OnOpen = function()
             local Widget = Picker.Target.Widget
             local View = Library:Viewport()
+            local Gap = 6
 
+            Picker.Height = Picker.Target.UseAlpha and 214 or 178
             Picker.X = MathClamp(Widget.X + Widget.Width - Picker.Width, 4, MathMax(4, View.X - Picker.Width - 4))
-            Picker.Y = Widget.Y + 14
 
-            if Picker.Y + Picker.Height > View.Y - 4 then
-                Picker.Y = Widget.Y - Picker.Height - 4
+            -- below the swatch if it fits, otherwise above it, never on top of the swatch itself
+            local Below = Widget.Y + Widget.Height + Gap
+            local Above = Widget.Y - Picker.Height - Gap
+
+            if Below + Picker.Height <= View.Y - 4 then
+                Picker.Y = Below
+            elseif Above >= 4 then
+                Picker.Y = Above
+            else
+                Picker.Y = MathClamp(Below, 4, MathMax(4, View.Y - Picker.Height - 4))
             end
 
-            Picker.Y = MathMax(4, Picker.Y)
             Markers.X, Markers.Y = Picker.X, Picker.Y
             Markers.Shown = true
             Picker.Target.IsOpen = true
@@ -3382,11 +3408,11 @@ do
         end, { Z = 5, Down = Drag(SlidePalette) })
 
         self:AddHit(Picker, function()
-            return Picker.X + 168, Picker.Y + 22, 12, PH
+            return Picker.X + 179, Picker.Y + 22, 12, PH
         end, { Z = 5, Down = Drag(SlideHue) })
 
         self:AddHit(Picker, function()
-            return Picker.X + 8, Picker.Y + 142, PW, 12
+            return Picker.X + 8, Picker.Y + 166, PW, 13
         end, {
             Z = 5,
             Active = AlphaOn,
@@ -3790,8 +3816,8 @@ do
             return Vector2New(x + 1, y + 1), Vector2New(w - 2, Popup.Height - 2)
         end, Th('Background'), 1)
         self:DrawGradientLine(Popup, function(x, y, w)
-            return x + 1, y + 1, w - 2, 2
-        end, 2)
+            return x + 1, y + 1, w - 2, 1
+        end, 2, MathFloor(Popup.Width / 2))
 
         Popup.OnOpen = function()
             local View = Library:Viewport()
@@ -3818,12 +3844,21 @@ do
     Library.AddExtensions = function(self, Element)
         function Element:Colorpicker(Data)
             Data = Data or {}
+
+            local UseAlpha = Data.Alpha
+            if UseAlpha == nil then
+                UseAlpha = Data.alpha
+            end
+            if UseAlpha == nil then
+                UseAlpha = true
+            end
+
             return Library:CreateColorpicker({
                 Parent = Element,
                 Name = Data.Name or Data.name or 'Colorpicker',
                 Flag = Data.Flag or Data.flag or Library:NextFlag(),
                 Default = Data.Default or Data.default or FromRGB(255, 255, 255),
-                Alpha = Data.Alpha or Data.alpha or false,
+                Alpha = UseAlpha,
                 Callback = Data.Callback or Data.callback or function() end,
             })
         end
@@ -4154,5 +4189,143 @@ end
 
 GetGenv().Library = Library
 
+--// Example (matches the screenshot) - delete everything below to use only the library
+local Window = Library:Window({
+    Name = 'frost.vip',
+    Size = Vector2.new(591, 414),
+    FadeSpeed = 0.15,
+})
+
+local Combat = Window:Page({ Name = 'combat', Columns = 2 })
+local Visuals = Window:Page({ Name = 'visuals', SubTabs = true })
+local Players = Visuals:SubPage({ Name = 'players', Columns = 2 })
+local World = Visuals:SubPage({ Name = 'world', Columns = 2 })
+local Misc = Window:Page({ Name = 'misc', Columns = 2 })
+local Settings = Window:Page({ Name = 'settings', Columns = 2 })
+
+-- visuals > world
+local Ambient = World:Section({ Name = 'ambient', Side = 1 })
+
+local AmbientToggle = Ambient:Toggle({ Name = 'ambient', Flag = 'ambient' })
+AmbientToggle:Colorpicker({ Flag = 'ambient_color', Default = Color3.fromRGB(140, 140, 140) })
+
+local Outdoor = Ambient:Toggle({ Name = 'outdoor ambient', Flag = 'outdoor' })
+Outdoor:Colorpicker({ Flag = 'outdoor_color', Default = Color3.fromRGB(140, 140, 140) })
+
+local Lighting = Ambient:Toggle({ Name = 'lighting', Flag = 'lighting' })
+local LightingSettings = Lighting:Settings({ Width = 170 })
+LightingSettings:Slider({ Name = 'brightness', Min = 0, Max = 5, Decimals = 0.1, Default = 1, Flag = 'lighting_brightness' })
+LightingSettings:Toggle({ Name = 'global shadows', Flag = 'lighting_shadows' })
+
+local Shift = Ambient:Toggle({ Name = 'color shift', Flag = 'shift' })
+Shift:Colorpicker({ Flag = 'shift_a', Default = Color3.fromRGB(0, 0, 0) })
+Shift:Colorpicker({ Flag = 'shift_b', Default = Color3.fromRGB(0, 0, 0) })
+
+local TimeOfDay = Ambient:Toggle({ Name = 'time of day', Flag = 'tod' })
+TimeOfDay:Settings({ Width = 170 }):Slider({ Name = 'time', Min = 0, Max = 24, Decimals = 0.5, Default = 12, Flag = 'tod_time' })
+
+local Fog = Ambient:Toggle({ Name = 'fog', Flag = 'fog' })
+Fog:Colorpicker({ Flag = 'fog_color', Default = Color3.fromRGB(190, 190, 190) })
+Fog:Settings({ Width = 170 }):Slider({ Name = 'density', Min = 0, Max = 1, Decimals = 0.01, Default = 0.3, Flag = 'fog_density' })
+
+local ObjectEsp = World:Section({ Name = 'object esp', Side = 1 })
+local EspList = {
+    { 'loot finder', Color3.fromRGB(255, 255, 255) },
+    { 'dropped items', Color3.fromRGB(240, 240, 240) },
+    { 'corpses', Color3.fromRGB(235, 100, 90) },
+    { 'exits', Color3.fromRGB(100, 200, 110) },
+    { 'airdrops', Color3.fromRGB(250, 195, 70) },
+    { 'helicopter', Color3.fromRGB(100, 150, 230) },
+    { 'uaz', Color3.fromRGB(250, 160, 60) },
+    { 'crates', Color3.fromRGB(210, 175, 110) },
+    { 'mines', Color3.fromRGB(240, 90, 60) },
+    { 'bunkers', Color3.fromRGB(120, 175, 240) },
+}
+for _, Data in EspList do
+    local Toggle = ObjectEsp:Toggle({ Name = Data[1], Flag = 'esp_' .. Data[1] })
+    Toggle:Colorpicker({ Flag = 'esp_' .. Data[1] .. '_color', Default = Data[2] })
+    Toggle:Settings({ Width = 170 }):Slider({ Name = 'max distance', Min = 50, Max = 2000, Decimals = 10, Default = 500, Suffix = 'm', Flag = 'esp_' .. Data[1] .. '_dist' })
+end
+
+local Effects = World:Section({ Name = 'effects', Side = 2 })
+local Atmosphere = Effects:Toggle({ Name = 'atmosphere', Flag = 'atmosphere' })
+Atmosphere:Colorpicker({ Flag = 'atmo_a', Default = Color3.fromRGB(110, 75, 35) })
+Atmosphere:Colorpicker({ Flag = 'atmo_b', Default = Color3.fromRGB(205, 170, 110) })
+Atmosphere:Settings({ Width = 170 }):Slider({ Name = 'density', Min = 0, Max = 1, Decimals = 0.01, Default = 0.4, Flag = 'atmo_density' })
+
+for _, Name in { 'bloom', 'sun rays' } do
+    local Toggle = Effects:Toggle({ Name = Name, Flag = 'fx_' .. Name })
+    Toggle:Settings({ Width = 170 }):Slider({ Name = 'intensity', Min = 0, Max = 3, Decimals = 0.1, Default = 1, Flag = 'fx_' .. Name .. '_i' })
+end
+
+local ColorCorrection = Effects:Toggle({ Name = 'color correction', Flag = 'cc' })
+ColorCorrection:Colorpicker({ Flag = 'cc_tint', Default = Color3.fromRGB(255, 255, 255), Alpha = true })
+ColorCorrection:Settings({ Width = 170 }):Slider({ Name = 'saturation', Min = -1, Max = 2, Decimals = 0.05, Default = 0, Flag = 'cc_sat' })
+
+Effects:Toggle({ Name = 'depth of field', Flag = 'dof' }):Settings({ Width = 170 }):Slider({ Name = 'blur', Min = 0, Max = 50, Decimals = 1, Default = 10, Flag = 'dof_blur' })
+
+local Removals = World:Section({ Name = 'removals', Side = 2 })
+for _, Name in { 'sway', 'bob', 'tilt', 'grass', 'trees', 'leaves', 'visor', 'flash', 'muzzle flash', 'fog', 'clouds', 'jump cooldown' } do
+    Removals:Toggle({ Name = 'remove ' .. Name, Flag = 'remove_' .. Name })
+end
+
+-- combat (shows the other elements)
+local Aim = Combat:Section({ Name = 'aimbot', Side = 1 })
+local AimToggle = Aim:Toggle({ Name = 'enabled', Flag = 'aim_enabled' })
+AimToggle:Keybind({ Name = 'aimbot', Flag = 'aim_key', Default = Enum.UserInputType.MouseButton2, Mode = 'Hold' })
+Aim:Slider({ Name = 'fov', Min = 1, Max = 360, Decimals = 1, Default = 90, Suffix = '°', Flag = 'aim_fov' })
+Aim:Slider({ Name = 'smoothing', Min = 0, Max = 100, Decimals = 1, Default = 20, Suffix = '%', Compact = true, Flag = 'aim_smooth' })
+Aim:Dropdown({ Name = 'hitbox', Items = { 'head', 'chest', 'stomach', 'legs' }, Default = 'head', Flag = 'aim_hitbox' })
+Aim:Dropdown({ Name = 'checks', Items = { 'visible', 'team', 'alive', 'forcefield' }, Multi = true, Default = { 'alive' }, Flag = 'aim_checks' })
+Aim:Divider()
+Aim:Button({ Name = 'notify', Callback = function() Library:Notification('aimbot button pressed', 3) end })
+
+local Misc1, Misc2 = Combat:MultiSection({ Sections = { 'general', 'extra' }, Side = 2 })
+Misc1:Toggle({ Name = 'auto reload', Flag = 'auto_reload' })
+Misc1:Textbox({ Name = 'prefix', Placeholder = 'type here...', Flag = 'prefix' })
+Misc2:Label({ Name = 'accent color' }):Colorpicker({ Name = 'accent', Flag = 'extra_accent', Default = Color3.fromRGB(150, 175, 255) })
+Misc2:Listbox({ Size = 70, Items = { 'one', 'two', 'three', 'four', 'five', 'six' }, Flag = 'extra_list' })
+
+local Scrolling = Combat:ScrollableSection({ Name = 'scrollable', Side = 2, Size = 110 })
+for Index = 1, 10 do
+    Scrolling:Toggle({ Name = 'option ' .. Index, Flag = 'scroll_' .. Index })
+end
+
+-- settings
+Settings:ConfigSection({ Side = 1 })
+
+local Interface = Settings:Section({ Name = 'interface', Side = 2 })
+local Watermark = Library:Watermark('frost.vip')
+local KeyList = Library:KeybindList()
+
+Interface:Toggle({ Name = 'watermark', Default = true, Flag = 'ui_watermark', Callback = function(Value) Watermark:SetVisibility(Value) end })
+Interface:Toggle({ Name = 'keybind list', Default = true, Flag = 'ui_keylist', Callback = function(Value) KeyList:SetVisibility(Value) end })
+
+local MenuBind
+MenuBind = Interface:Label({ Name = 'menu key' }):Keybind({
+    Name = 'menu',
+    Flag = 'ui_menu_key',
+    Default = Enum.KeyCode.RightShift,
+    Mode = 'Always',
+    Callback = function()
+        if MenuBind and MenuBind.Key then
+            Library.MenuKeybind = MenuBind.Key
+        end
+    end,
+})
+
+Interface:Label({ Name = 'accent' }):Colorpicker({
+    Name = 'accent',
+    Flag = 'ui_accent',
+    Default = Library.Theme.Accent,
+    Callback = function(Color)
+        Library:ChangeTheme('Accent', Color)
+    end,
+})
+
+Interface:Button({ Name = 'unload', Callback = function() Library:Unload() end })
+
+Library:Notification('loaded', 3)
+print(('Frost loaded in %.2fs'):format(os.clock() - LoadingTick))
 
 return Library
