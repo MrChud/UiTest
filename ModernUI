@@ -172,22 +172,24 @@ do
         Flags = {},
 
         Theme = {
-            ['Background'] = FromRGB(12, 12, 12),
-            ['Inline'] = FromRGB(12, 12, 12),
-            ['Page Background'] = FromRGB(12, 12, 12),
-            ['Border'] = FromRGB(62, 62, 62),
-            ['Outline'] = FromRGB(44, 44, 44),
+            ['Background'] = FromRGB(24, 24, 27),
+            ['Inline'] = FromRGB(24, 24, 27),
+            ['Page Background'] = FromRGB(20, 20, 23),
+            ['Border'] = FromRGB(5, 5, 5),
+            ['Outline'] = FromRGB(8, 8, 8),
             ['Accent'] = FromRGB(150, 175, 255),
-            ['Element'] = FromRGB(26, 26, 26),
-            ['Hovered Element'] = FromRGB(38, 38, 38),
+            ['Element'] = FromRGB(34, 34, 38),
+            ['Hovered Element'] = FromRGB(46, 46, 51),
             ['Text'] = FromRGB(232, 232, 232),
-            ['Text Dim'] = FromRGB(118, 118, 118),
+            ['Text Dim'] = FromRGB(128, 128, 128),
             ['Text Border'] = FromRGB(0, 0, 0),
+            ['Title Start'] = FromRGB(150, 175, 255),
+            ['Title End'] = FromRGB(255, 255, 255),
         },
 
         MenuKeybind = Enum.KeyCode.RightShift,
 
-        Font = (Drawing.Fonts and Drawing.Fonts.Plex) or 2,
+        Font = (Drawing.Fonts and (Drawing.Fonts.ProggyClean or Drawing.Fonts.Proggy or Drawing.Fonts.Monospace)) or 3,
         TextSize = 13,
 
         Folders = {
@@ -312,6 +314,21 @@ do
             Text = Text:sub(1, -2)
         end
         return Text .. '...'
+    end
+
+    Library.SetFont = function(self, Font)
+        self.Font = Font
+        self.Scratch.Font = Font
+
+        for _, Entry in self.Entries do
+            if Entry.Class == 'Text' then
+                Entry.D.Font = Font
+            end
+        end
+
+        for _, Window in self.Windows do
+            self:LayoutWindow(Window)
+        end
     end
 
     Library.Viewport = function(self)
@@ -523,7 +540,7 @@ do
 
         for Index = 1, Segments do
             local Offset = math.abs((Index - 0.5) / Segments - 0.5) * 2
-            local Opacity = MathMax(0.03, (math.cos(Offset * math.pi) + 1) / 2)
+            local Opacity = MathMax(0.03, (math.cos(Offset * Offset * math.pi) + 1) / 2)
 
             self:DrawRect(Owner, function(x, y, w, O)
                 local X, Y, W, H = Place(x, y, w, O)
@@ -720,7 +737,7 @@ do
             if
                 Owner.Shown
                 and (not Window or Window.Open ~= false)
-                and (not Filter or Hit[Filter])
+                and ((Filter and Hit[Filter]) or (not Filter and (Hit.Down or Hit.Enter or Hit.Move or Hit.Leave)))
                 and (not Hit.Active or Hit.Active())
             then
                 local X, Y, W, H = Hit.Rect()
@@ -1090,6 +1107,7 @@ do
                     Config[Flag] = {
                         Key = Value.Key and tostring(Value.Key) or 'None',
                         Mode = Value.Mode,
+                        Hide = Value.Hide,
                     }
                 else
                     Config[Flag] = Value
@@ -1669,9 +1687,37 @@ do
             return Vector2New(x, y), Vector2New(w, Window.Height)
         end, Th('Background'), 1)
 
-        Library:DrawText(Window, Window.Name, function(x, y, w)
-            return Vector2New(x + w / 2, y + 7)
-        end, Th('Text'), 4, { Center = true })
+        -- animated title gradient (one text object per letter)
+        Window.TitleChars = {}
+        for Index = 1, #Window.Name do
+            Window.TitleChars[Index] = Library:DrawText(Window, Window.Name:sub(Index, Index), function(x, y, w)
+                local Total = Library:TextWidth(Window.Name)
+                return Vector2New(
+                    x + w / 2 - Total / 2 + Library:TextWidth(Window.Name:sub(1, Index - 1)),
+                    y + 7
+                )
+            end, Th('Title Start'), 4)
+        end
+
+        Library:Connect(RunService.RenderStepped, function()
+            if not Window.Shown then
+                return
+            end
+
+            local Time = os.clock()
+            for Index, Entry in Window.TitleChars do
+                local Wave = (math.sin(Time * 1.6 - Index * 0.45) + 1) / 2
+                Entry.D.Color = Library.Theme['Title Start']:Lerp(Library.Theme['Title End'], Wave)
+            end
+        end)
+
+        -- frame around the whole main area (everything under the title)
+        Library:DrawRect(Window, function(x, y, w)
+            return Vector2New(x + 3, y + 23), Vector2New(w - 6, Window.Height - 26)
+        end, Th('Outline'), 2)
+        Library:DrawRect(Window, function(x, y, w)
+            return Vector2New(x + 4, y + 24), Vector2New(w - 8, Window.Height - 28)
+        end, Th('Background'), 2)
 
         if Data.Underline ~= false and Window.Name:find('%.') then
             Library:DrawRect(Window, function(x, y, w)
@@ -1824,16 +1870,11 @@ do
             end
         end
 
-        for Index = 1, 20 do
-            local Segment = Library:DrawRect(Page, function(x, y)
-                return Vector2New(x + 4, y + Index), Vector2New(1, 1)
-            end, Th('Accent'), 1)
-
-            local Offset = math.abs((Index - 0.5) / 20 - 0.5) * 2
-            local Profile = (math.cos(Offset * math.pi) + 1) / 2
-            Segment.OpacityFn = function()
-                return (Page.Glow or 0) * Profile
-            end
+        local Bar = Library:DrawRect(Page, function(x, y)
+            return Vector2New(x + 4, y + 1), Vector2New(1, 20)
+        end, Th('Accent'), 1)
+        Bar.OpacityFn = function()
+            return Page.Glow or 0
         end
 
         local PageTextPlace = function(x, y)
@@ -1894,7 +1935,7 @@ do
         Library:CreateColumns(Sub, Sub.Columns)
 
         local LineColor = function()
-            return Library.Theme.Border:Lerp(Library.Theme.Accent, Sub.Glow or 0)
+            return Library.Theme['Text Dim']:Lerp(Library.Theme.Background, 0.6):Lerp(Library.Theme.Accent, Sub.Glow or 0)
         end
 
         local VerticalHeight = function()
@@ -2297,18 +2338,35 @@ do
         Library:DrawRect(Slider, function(x, y, w)
             return Vector2New(x + 1, y + BarY + 1), Vector2New(w - 2, BarH - 2)
         end, function()
-            return Slider.Hover and Library.Theme['Hovered Element'] or Library.Theme.Element
+            local Dark = Library.Theme.Element:Lerp(Color3.new(0, 0, 0), 0.45)
+            return Slider.Hover and Dark:Lerp(Library.Theme['Hovered Element'], 0.5) or Dark
         end, 1)
 
-        Library:DrawRect(Slider, function(x, y, w)
+        local FillWidth = function(w)
             local Range = Slider.Max - Slider.Min
             local Percent = Range == 0 and 0 or ((Slider.Display or Slider.Value) - Slider.Min) / Range
-            local Width = MathFloor((w - 2) * Percent)
-            if Width < 1 then
-                return nil
-            end
-            return Vector2New(x + 1, y + BarY + 1), Vector2New(Width, BarH - 2)
-        end, Th('Accent'), 2)
+            return MathFloor((w - 2) * Percent)
+        end
+
+        for Strip = 1, 3 do
+            Library:DrawRect(Slider, function(x, y, w)
+                local Width = FillWidth(w)
+                if Width < 1 then
+                    return nil
+                end
+
+                return Vector2New(x + 1, y + BarY + 1 + (Strip - 1) * 3),
+                    Vector2New(Width, Strip == 3 and (BarH - 8) or 3)
+            end, function()
+                local Accent = Library.Theme.Accent
+                if Strip == 1 then
+                    return Accent:Lerp(Color3.new(1, 1, 1), 0.3)
+                elseif Strip == 2 then
+                    return Accent
+                end
+                return Accent:Lerp(Color3.new(0, 0, 0), 0.4)
+            end, 2)
+        end
 
         if Compact then
             local Text
@@ -3216,28 +3274,44 @@ do
             return Vector2New(x + 7, y + 166), Vector2New(PW + 2, 13)
         end, Th('Outline'), 2)
 
+        -- checkerboard so it is obvious this controls transparency
         self:DrawRect(Markers, function(x, y)
             if not AlphaOn() then
                 return nil
             end
             return Vector2New(x + 8, y + 167), Vector2New(PW, 11)
-        end, Th('Element'), 3)
-
-        self:DrawRect(Markers, function(x, y)
-            local T = Target()
-            if not T or not T.UseAlpha then
-                return nil
-            end
-
-            local Width = MathFloor(PW * T.Alpha)
-            if Width < 1 then
-                return nil
-            end
-            return Vector2New(x + 8, y + 167), Vector2New(Width, 11)
         end, function()
-            local T = Target()
-            return T and T.Color or FromRGB(255, 255, 255)
-        end, 4)
+            return FromRGB(205, 205, 205)
+        end, 3)
+
+        for CheckRow = 0, 2 do
+            for CheckCol = 0, 40 do
+                if (CheckRow + CheckCol) % 2 == 0 then
+                    self:DrawRect(Markers, function(x, y)
+                        if not AlphaOn() then
+                            return nil
+                        end
+                        return Vector2New(x + 8 + CheckCol * 4, y + 167 + CheckRow * 4),
+                            Vector2New(4, CheckRow == 2 and 3 or 4)
+                    end, function()
+                        return FromRGB(135, 135, 135)
+                    end, 4)
+                end
+            end
+        end
+
+        -- the color fades from opaque (left) to transparent (right) over the checkerboard
+        for Index = 1, 82 do
+            self:DrawRect(Markers, function(x, y)
+                if not AlphaOn() then
+                    return nil
+                end
+                return Vector2New(x + 8 + (Index - 1) * 2, y + 167), Vector2New(2, 11)
+            end, function()
+                local T = Target()
+                return T and T.Color or FromRGB(255, 255, 255)
+            end, 5, { Transparency = MathMax(0.03, 1 - (Index - 0.5) / 82) })
+        end
 
         self:DrawRect(Markers, function(x, y)
             local T = Target()
@@ -3522,6 +3596,7 @@ do
             Mode = Data.Mode or 'Toggle',
             Toggled = false,
             Picking = false,
+            Hide = false,
             Name = Data.Name,
             Flag = Data.Flag,
             Callback = Data.Callback,
@@ -3544,14 +3619,16 @@ do
             return (Keybind.Picking or Keybind.Toggled) and Library.Theme.Accent or Library.Theme['Text Dim']
         end, 1)
 
+        local MenuOrder = { 'Hold', 'Toggle', 'Always' }
+
         local Menu = {
             Window = Parent.Window,
             Entries = {},
             BaseZ = Parent.BaseZ + 100,
             X = 0,
             Y = 0,
-            Width = 56,
-            Height = 49,
+            Width = 104,
+            Height = 76,
             Open = false,
             Shown = false,
             Parent = ParentPopup(Parent),
@@ -3565,7 +3642,11 @@ do
         Menu.OnOpen = function()
             local View = Library:Viewport()
             Menu.X = MathClamp(Widget.X + Widget.Width - Menu.Width, 4, MathMax(4, View.X - Menu.Width - 4))
-            Menu.Y = Widget.Y + 14
+            Menu.Y = Widget.Y + 16
+
+            if Menu.Y + Menu.Height > View.Y - 4 then
+                Menu.Y = Widget.Y - Menu.Height - 4
+            end
         end
 
         self:DrawRect(Menu, function(x, y)
@@ -3575,23 +3656,55 @@ do
             return Vector2New(x + 1, y + 1), Vector2New(Menu.Width - 2, Menu.Height - 2)
         end, Th('Background'), 1)
 
-        for Index, Mode in Modes do
-            self:DrawText(Menu, Mode, function(x, y)
-                return Vector2New(x + 6, y + 3 + (Index - 1) * 15)
+        for Index, Mode in MenuOrder do
+            local Highlight = self:DrawRect(Menu, function(x, y, w)
+                return Vector2New(x + 3, y + 3 + (Index - 1) * 15), Vector2New(w - 6, 15)
+            end, Th('Hovered Element'), 2)
+            Highlight.OpacityFn = function()
+                return Keybind.Mode == Mode and 1 or 0
+            end
+
+            self:DrawText(Menu, Mode:lower(), function(x, y)
+                return Vector2New(x + 9, y + 4 + (Index - 1) * 15)
             end, function()
-                return Keybind.Mode == Mode and Library.Theme.Accent or Library.Theme['Text Dim']
+                return Keybind.Mode == Mode and Library.Theme.Text or Library.Theme['Text Dim']
             end, 3)
         end
+
+        self:DrawRect(Menu, function(x, y, w)
+            return Vector2New(x + 4, y + 51), Vector2New(w - 8, 1)
+        end, Th('Element'), 2)
+
+        self:DrawRect(Menu, function(x, y)
+            return Vector2New(x + 8, y + 57), Vector2New(11, 11)
+        end, Th('Outline'), 2)
+        self:DrawRect(Menu, function(x, y)
+            return Vector2New(x + 9, y + 58), Vector2New(9, 9)
+        end, function()
+            return Keybind.Hide and Library.Theme.Accent or Library.Theme.Element
+        end, 3)
+        self:DrawText(Menu, 'hide in list', function(x, y)
+            return Vector2New(x + 25, y + 56)
+        end, function()
+            return Keybind.Hide and Library.Theme.Text or Library.Theme['Text Dim']
+        end, 3)
 
         self:AddHit(Menu, function()
             return Menu.X, Menu.Y, Menu.Width, Menu.Height
         end, {
             Z = 4,
             Down = function(Pos)
-                local Mode = Modes[MathFloor((Pos.Y - Menu.Y - 2) / 15) + 1]
-                if Mode then
-                    Keybind:SetMode(Mode)
-                    Library:ClosePopup(Menu)
+                local Relative = Pos.Y - Menu.Y
+
+                if Relative < 50 then
+                    local Mode = MenuOrder[MathFloor((Relative - 3) / 15) + 1]
+                    if Mode then
+                        Keybind:SetMode(Mode)
+                        Library:ClosePopup(Menu)
+                    end
+                elseif Relative >= 53 then
+                    Keybind:SetHide(not Keybind.Hide)
+                    Library:Update(Menu)
                 end
             end,
         })
@@ -3608,6 +3721,7 @@ do
                 Mode = Keybind.Mode,
                 Key = Keybind.Key,
                 Toggled = Keybind.Toggled,
+                Hide = Keybind.Hide,
             }
 
             Library:Recolor(Widget)
@@ -3619,6 +3733,7 @@ do
         function Keybind:AttachList()
             if Library.KeyList and not KeyListItem then
                 KeyListItem = Library.KeyList:Add(Keybind.Mode, Keybind.Name, Keybind.Value)
+                KeyListItem:SetHidden(Keybind.Hide)
                 UpdateList()
             end
         end
@@ -3647,6 +3762,12 @@ do
             elseif type(Value) == 'string' and TableFind(Modes, Value) then
                 Keybind:SetMode(Value)
             elseif type(Value) == 'table' then
+                if Value.Hide ~= nil then
+                    Keybind.Hide = Value.Hide and true or false
+                    if KeyListItem then
+                        KeyListItem:SetHidden(Keybind.Hide)
+                    end
+                end
                 if Value.Mode and TableFind(Modes, Value.Mode) then
                     Keybind.Mode = Value.Mode
                 end
@@ -3658,6 +3779,14 @@ do
             elseif type(Value) == 'string' then
                 Keybind:SetKey(Library:ParseKey(Value))
             end
+        end
+
+        function Keybind:SetHide(Bool)
+            Keybind.Hide = Bool and true or false
+            if KeyListItem then
+                KeyListItem:SetHidden(Keybind.Hide)
+            end
+            Commit()
         end
 
         function Keybind:Press(Down)
@@ -3968,20 +4097,28 @@ do
 
         function List:Layout()
             local Width = Library:TextWidth('Keybinds') + 16
+            local Count = 0
+
             for _, Row in List.Rows do
-                Width = MathMax(Width, Library:TextWidth(Row.Text) + 16)
+                if not Row.Hidden then
+                    Count += 1
+                    Width = MathMax(Width, Library:TextWidth(Row.Text) + 16)
+                end
             end
 
             List.Width = MathMax(110, Width)
-            List.Height = 24 + #List.Rows * 15
+            List.Height = 24 + Count * 15
             Library:Refresh(List)
 
             local Y = List.Y + 22
             for _, Row in List.Rows do
                 Row.X, Row.Y, Row.Width = List.X, Y, List.Width
-                Row.Shown = List.Shown
+                Row.Shown = List.Shown and not Row.Hidden
                 Library:Refresh(Row)
-                Y += 15
+
+                if not Row.Hidden then
+                    Y += 15
+                end
             end
         end
 
@@ -4014,6 +4151,11 @@ do
             function Row:SetStatus(Status)
                 Row.Active = Status == 'Active'
                 Library:Recolor(Row)
+            end
+
+            function Row:SetHidden(Bool)
+                Row.Hidden = Bool and true or false
+                List:Layout()
             end
 
             TableInsert(List.Rows, Row)
