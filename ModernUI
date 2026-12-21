@@ -709,7 +709,15 @@ do
     end
 
     Library.ChangeTheme = function(self, Theme, Color)
+        if Theme == 'Title Start' and Color ~= self.Theme['Title Start'] then
+            self.TitleStartCustom = true
+        end
+
         self.Theme[Theme] = Color
+
+        if Theme == 'Accent' and not self.TitleStartCustom then
+            self.Theme['Title Start'] = Color
+        end
 
         for _, Entry in self.Entries do
             if Entry.Color then
@@ -1719,14 +1727,6 @@ do
             return Vector2New(x + 4, y + 24), Vector2New(w - 8, Window.Height - 28)
         end, Th('Background'), 2)
 
-        if Data.Underline ~= false and Window.Name:find('%.') then
-            Library:DrawRect(Window, function(x, y, w)
-                local Left = Window.Name:match('^[^%.]+') or ''
-                return Vector2New(x + w / 2 - Library:TextWidth(Window.Name) / 2, y + 22),
-                    Vector2New(Library:TextWidth(Left), 1)
-            end, Th('Text'), 4)
-        end
-
         Panel(function()
             return 8, 32, 144, 44
         end, 'Page Background')
@@ -2172,6 +2172,7 @@ do
         Toggle.Default = Data.Default or Data.default or false
         Toggle.Callback = Data.Callback or Data.callback or function() end
         Toggle.Value = false
+        Toggle.Listeners = {}
 
         Library.Flags[Toggle.Flag] = false
 
@@ -2218,6 +2219,11 @@ do
             Toggle.Value = Bool and true or false
             Library.Flags[Toggle.Flag] = Toggle.Value
             Library:Tween(Toggle, 'Anim', Toggle.Value and 1 or 0, 0.16)
+
+            for _, Listener in Toggle.Listeners do
+                Listener(Toggle.Value)
+            end
+
             Library:SafeCall(Toggle.Callback, Toggle.Value)
         end
 
@@ -2355,8 +2361,8 @@ do
             local Text
             Text = Library:DrawText(Slider, '', function(x, y, w)
                 Text.D.Text = Slider.Name .. ': ' .. ValueText()
-                return Vector2New(x + w / 2, y - 1)
-            end, Th('Text'), 3, { Center = true })
+                return Vector2New(x + w / 2, y)
+            end, Th('Text'), 3, { Center = true, Size = 10 })
         end
 
         local FromMouse = function(Pos)
@@ -3587,6 +3593,12 @@ do
         }
 
         local KeyListItem
+
+        -- a keybind attached to a toggle only counts while that toggle is on
+        local Effective = function()
+            return Keybind.Toggled and (Parent.Class ~= 'Toggle' or Parent.Value)
+        end
+
         local Modes = { 'Toggle', 'Hold', 'Always' }
 
         local Widget = self:NewWidget(Parent, 'Keybind', 20, 12)
@@ -3599,7 +3611,7 @@ do
             KeyText.D.Text = '[' .. (Keybind.Picking and '...' or Keybind.Value) .. ']'
             return Vector2New(x, y - 1)
         end, function()
-            return (Keybind.Picking or Keybind.Toggled) and Library.Theme.Accent or Library.Theme['Text Dim']
+            return (Keybind.Picking or Effective()) and Library.Theme.Accent or Library.Theme['Text Dim']
         end, 1)
 
         local MenuOrder = { 'Hold', 'Toggle', 'Always' }
@@ -3695,7 +3707,7 @@ do
         local UpdateList = function()
             if KeyListItem then
                 KeyListItem:Set(Keybind.Mode, Keybind.Name, Keybind.Value)
-                KeyListItem:SetStatus(Keybind.Toggled and 'Active' or 'Inactive')
+                KeyListItem:SetStatus(Effective() and 'Active' or 'Inactive')
             end
         end
 
@@ -3703,14 +3715,14 @@ do
             Library.Flags[Keybind.Flag] = {
                 Mode = Keybind.Mode,
                 Key = Keybind.Key,
-                Toggled = Keybind.Toggled,
+                Toggled = Effective() and true or false,
                 Hide = Keybind.Hide,
             }
 
             Library:Recolor(Widget)
             Library:QueueLayout(Parent.Window)
             UpdateList()
-            Library:SafeCall(Keybind.Callback, Keybind.Toggled)
+            Library:SafeCall(Keybind.Callback, Effective() and true or false)
         end
 
         function Keybind:AttachList()
@@ -3722,7 +3734,7 @@ do
         end
 
         function Keybind:Get()
-            return Keybind.Toggled, Keybind.Key, Keybind.Mode
+            return Effective() and true or false, Keybind.Key, Keybind.Mode
         end
 
         function Keybind:SetKey(Key)
@@ -3791,6 +3803,10 @@ do
                 return
             end
 
+            if Parent.Class == 'Toggle' and not Parent.Value then
+                return
+            end
+
             if Input.KeyCode == Key or Input.UserInputType == Key then
                 if Down or Keybind.Mode == 'Hold' then
                     Keybind:Press(Down)
@@ -3840,6 +3856,15 @@ do
                 end
             end,
         })
+
+        if Parent.Listeners then
+            TableInsert(Parent.Listeners, function(Value)
+                if not Value and Keybind.Mode ~= 'Always' then
+                    Keybind.Toggled = false
+                end
+                Commit()
+            end)
+        end
 
         TableInsert(Library.Keybinds, Keybind)
         Keybind:AttachList()
@@ -4313,6 +4338,5 @@ do
 end
 
 GetGenv().Library = Library
-
 
 return Library
