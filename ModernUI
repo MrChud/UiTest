@@ -4383,6 +4383,63 @@ do
         return Partial
     end
 
+    -- Turns whatever you pass into (Player, Model). Accepts a Player, a name string, a character Model,
+    -- any part or Humanoid inside a character, or a table with Player / Character / Model / Part / Instance / Name.
+    Library.ResolveTarget = function(self, Value, Depth)
+        Depth = Depth or 0
+        local ValueType = typeof(Value)
+
+        if ValueType == 'string' then
+            local Player = self:FindPlayer(Value)
+            return Player, nil
+        end
+
+        if ValueType == 'Instance' then
+            if Value:IsA('Player') then
+                if Value.Parent == Players then
+                    return Value, nil
+                end
+                return nil, nil
+            end
+
+            local Current = Value
+            while Current and Current ~= game do
+                if Current:IsA('Model') then
+                    local Player = Players:GetPlayerFromCharacter(Current)
+                    if Player then
+                        return Player, nil
+                    end
+
+                    -- some games don't link Player.Character, but name the model after the player
+                    local Named = Players:FindFirstChild(Current.Name)
+                    if Named and Named:IsA('Player') then
+                        return Named, nil
+                    end
+
+                    if
+                        Current:FindFirstChildOfClass('Humanoid')
+                        or Current:FindFirstChild('HumanoidRootPart')
+                        or Current:FindFirstChild('Head')
+                    then
+                        return nil, Current
+                    end
+                end
+                Current = Current.Parent
+            end
+
+            return nil, nil
+        end
+
+        if ValueType == 'table' and Depth < 2 then
+            local Inner = Value.Player or Value.Character or Value.Model or Value.Part or Value.Instance or Value.Name
+            if Inner ~= nil and Inner ~= Value then
+                return self:ResolveTarget(Inner, Depth + 1)
+            end
+        end
+
+        return nil, nil
+    end
+
     Library.Indicator = function(self, Target)
         local View = self:Viewport()
 
@@ -4398,6 +4455,7 @@ do
 
             Query = nil,
             Player = nil,
+            Model = nil,
             Ignored = nil,
             Connections = {},
 
@@ -4494,10 +4552,16 @@ do
             local NameText = Indicator.Query or 'no target'
             local DistText, WeaponText, HpText, Fraction = '--', 'not in game', '0 hp', 0
 
-            if Player then
-                NameText = Player.Name
+            local Model = Indicator.Model
+            if Model and not Model.Parent then
+                Model = nil
+                Indicator.Model = nil
+            end
 
-                local Character = Player.Character
+            if Player or Model then
+                NameText = Player and Player.Name or Model.Name
+
+                local Character = Player and Player.Character or Model
                 local Humanoid = Character and Character:FindFirstChildOfClass('Humanoid')
 
                 if Humanoid then
@@ -4539,18 +4603,38 @@ do
             end
         end
 
+        function Indicator:Safe()
+            local Success, Result = pcall(Indicator.Poll, Indicator)
+            if not Success then
+                warn('[Frost Indicator] ' .. tostring(Result))
+            end
+        end
+
         function Indicator:SetTarget(NewTarget)
-            if typeof(NewTarget) == 'Instance' and NewTarget:IsA('Player') then
-                Indicator.Query = NewTarget.Name
+            local Player, Model = Library:ResolveTarget(NewTarget)
+            local Query
+
+            if Player then
+                Query = Player.Name
             elseif type(NewTarget) == 'string' and NewTarget ~= '' then
-                Indicator.Query = NewTarget
-            else
-                Indicator.Query = nil
+                Query = NewTarget
             end
 
-            Indicator.Player = nil
+            -- same target as before: do nothing, so this is safe to call every frame
+            if Player == Indicator.Player and Model == Indicator.Model and Query == Indicator.Query then
+                return
+            end
+
+            Indicator.Query = Query
+            Indicator.Player = Player
+            Indicator.Model = Model
             Indicator.Ignored = nil
-            pcall(Indicator.Poll, Indicator)
+
+            if Library.IndicatorDebug then
+                print('[Frost Indicator]', NewTarget, '->', Player, Model, Query)
+            end
+
+            Indicator:Safe()
         end
 
         function Indicator:GetTarget()
@@ -4583,7 +4667,7 @@ do
             Accumulated += Delta
             if Accumulated >= 0.1 then
                 Accumulated = 0
-                pcall(Indicator.Poll, Indicator)
+                Indicator:Safe()
             end
         end))
 
@@ -4592,14 +4676,14 @@ do
             if Indicator.Player == Player then
                 Indicator.Ignored = Player
                 Indicator.Player = nil
-                pcall(Indicator.Poll, Indicator)
+                Indicator:Safe()
             end
         end))
 
         TableInsert(Indicator.Connections, Library:Connect(Players.PlayerAdded, function()
             if not Indicator.Player and Indicator.Query then
                 task.defer(function()
-                    pcall(Indicator.Poll, Indicator)
+                    Indicator:Safe()
                 end)
             end
         end))
@@ -4701,6 +4785,5 @@ do
 end
 
 GetGenv().Library = Library
-
 
 return Library
