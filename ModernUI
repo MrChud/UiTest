@@ -4383,6 +4383,50 @@ do
         return Partial
     end
 
+    Library.IconCache = {}
+
+    Library.HttpRequest = function(self, Url)
+        local Requester = request or http_request or (syn and syn.request)
+
+        if Requester then
+            local Response = Requester({ Url = Url, Method = 'GET' })
+            return Response and Response.Body
+        end
+
+        return game:HttpGet(Url)
+    end
+
+    -- downloads the player's headshot (raw image bytes for Drawing 'Image'); cached per user id
+    Library.GetHeadshot = function(self, UserId)
+        if self.IconCache[UserId] then
+            return self.IconCache[UserId]
+        end
+
+        for _ = 1, 4 do
+            local Success, Result = pcall(function()
+                local Json = self:HttpRequest(
+                    'https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds='
+                        .. UserId
+                        .. '&size=48x48&format=Png&isCircular=false'
+                )
+                local Entry = HttpService:JSONDecode(Json).data[1]
+
+                if Entry and Entry.state == 'Completed' and Entry.imageUrl then
+                    return self:HttpRequest(Entry.imageUrl)
+                end
+            end)
+
+            if Success and type(Result) == 'string' and #Result > 0 then
+                self.IconCache[UserId] = Result
+                return Result
+            end
+
+            task.wait(1)
+        end
+
+        return nil
+    end
+
     -- Turns whatever you pass into (Player, Model). Accepts a Player, a name string, a character Model,
     -- any part or Humanoid inside a character, or a table with Player / Character / Model / Part / Instance / Name.
     Library.ResolveTarget = function(self, Value, Depth)
@@ -4457,6 +4501,7 @@ do
             Player = nil,
             Model = nil,
             Ignored = nil,
+            IconUserId = nil,
             Connections = {},
 
             NameText = 'no target',
@@ -4485,12 +4530,63 @@ do
         self:DrawRect(Indicator, function(x, y)
             return Vector2New(x + 6, y + 7), Vector2New(32, 32)
         end, Th('Element'), 3)
-        self:Draw(Indicator, 'Circle', { NumSides = 16, Radius = 5, Thickness = 1, Filled = true }, function(x, y)
+        local Silhouette = {}
+        Silhouette[1] = self:Draw(Indicator, 'Circle', { NumSides = 16, Radius = 5, Thickness = 1, Filled = true }, function(x, y)
             return Vector2New(x + 22, y + 17)
         end, Th('Text'), 4)
-        self:DrawRect(Indicator, function(x, y)
+        Silhouette[2] = self:DrawRect(Indicator, function(x, y)
             return Vector2New(x + 14, y + 25), Vector2New(16, 11)
         end, Th('Text'), 4)
+
+        local IconEntry
+
+        function Indicator:SetIcon(Data)
+            if Data then
+                if not IconEntry then
+                    IconEntry = Library:Draw(Indicator, 'Image', { Data = Data }, function(x, y)
+                        return Vector2New(x + 6, y + 7), Vector2New(32, 32)
+                    end, nil, 4)
+                else
+                    IconEntry.D.Data = Data
+                end
+            end
+
+            local HasIcon = Data ~= nil and IconEntry ~= nil
+
+            if IconEntry then
+                IconEntry.On = HasIcon
+            end
+
+            for _, Entry in Silhouette do
+                Entry.On = not HasIcon
+            end
+
+            Library:Refresh(Indicator)
+        end
+
+        function Indicator:LoadIcon(UserId)
+            Indicator.IconUserId = UserId
+
+            if not UserId then
+                Indicator:SetIcon(nil)
+                return
+            end
+
+            local Cached = Library.IconCache[UserId]
+            if Cached then
+                Indicator:SetIcon(Cached)
+                return
+            end
+
+            Indicator:SetIcon(nil)
+
+            Library:Thread(function()
+                local Data = Library:GetHeadshot(UserId)
+                if Data and Indicator.IconUserId == UserId then
+                    pcall(Indicator.SetIcon, Indicator, Data)
+                end
+            end)
+        end
 
         -- texts
         local Name
@@ -4547,6 +4643,11 @@ do
                     Player = nil
                 end
                 Indicator.Player = Player
+            end
+
+            local UserId = Player and Player.UserId or nil
+            if UserId ~= Indicator.IconUserId then
+                Indicator:LoadIcon(UserId)
             end
 
             local NameText = Indicator.Query or 'no target'
