@@ -4353,6 +4353,269 @@ do
         end)
     end
 
+    -- Target indicator (name, distance, health bar, weapon)
+    local Players = game:GetService('Players')
+
+    Library.FindPlayer = function(self, Query)
+        if typeof(Query) == 'Instance' and Query:IsA('Player') then
+            return Query
+        end
+
+        if type(Query) ~= 'string' or Query == '' then
+            return nil
+        end
+
+        local Lower = Query:lower()
+        local Partial
+
+        for _, Player in Players:GetPlayers() do
+            local Name, Display = Player.Name:lower(), Player.DisplayName:lower()
+
+            if Name == Lower or Display == Lower then
+                return Player
+            end
+
+            if not Partial and (Name:sub(1, #Lower) == Lower or Display:sub(1, #Lower) == Lower) then
+                Partial = Player
+            end
+        end
+
+        return Partial
+    end
+
+    Library.Indicator = function(self, Target)
+        local View = self:Viewport()
+
+        local Indicator = {
+            Entries = {},
+            BaseZ = 800,
+            Shown = true,
+            X = 15,
+            Y = MathFloor(View.Y * 0.35),
+            Width = 200,
+            Height = 46,
+            Class = 'Indicator',
+
+            Query = nil,
+            Player = nil,
+            Ignored = nil,
+            Connections = {},
+
+            NameText = 'no target',
+            DistText = '--',
+            WeaponText = 'not in game',
+            HpText = '0 hp',
+            Fraction = 0,
+            Display = 0,
+        }
+
+        -- frame
+        self:DrawRect(Indicator, function(x, y, w)
+            return Vector2New(x, y), Vector2New(w, Indicator.Height)
+        end, Th('Border'), 0)
+        self:DrawRect(Indicator, function(x, y, w)
+            return Vector2New(x + 1, y + 1), Vector2New(w - 2, Indicator.Height - 2)
+        end, Th('Background'), 1)
+        self:DrawGradientLine(Indicator, function(x, y, w)
+            return x + 1, y + 1, w - 2, 1
+        end, 2, 100)
+
+        -- icon
+        self:DrawRect(Indicator, function(x, y)
+            return Vector2New(x + 5, y + 6), Vector2New(34, 34)
+        end, Th('Outline'), 2)
+        self:DrawRect(Indicator, function(x, y)
+            return Vector2New(x + 6, y + 7), Vector2New(32, 32)
+        end, Th('Element'), 3)
+        self:Draw(Indicator, 'Circle', { NumSides = 16, Radius = 5, Thickness = 1, Filled = true }, function(x, y)
+            return Vector2New(x + 22, y + 17)
+        end, Th('Text'), 4)
+        self:DrawRect(Indicator, function(x, y)
+            return Vector2New(x + 14, y + 25), Vector2New(16, 11)
+        end, Th('Text'), 4)
+
+        -- texts
+        local Name
+        Name = self:DrawText(Indicator, '', function(x, y, w)
+            Name.D.Text = Library:Fit(Indicator.NameText, w - 48 - 56)
+            return Vector2New(x + 48, y + 5)
+        end, Th('Text'), 3)
+
+        local Dist
+        Dist = self:DrawText(Indicator, '', function(x, y, w)
+            Dist.D.Text = Indicator.DistText
+            return Vector2New(x + w - 8 - Library:TextWidth(Indicator.DistText), y + 5)
+        end, Th('Text Dim'), 3)
+
+        -- health bar
+        self:DrawRect(Indicator, function(x, y, w)
+            return Vector2New(x + 47, y + 21), Vector2New(w - 55, 7)
+        end, Th('Outline'), 2)
+        self:DrawRect(Indicator, function(x, y, w)
+            return Vector2New(x + 48, y + 22), Vector2New(w - 57, 5)
+        end, Th('Element'), 3)
+        self:DrawRect(Indicator, function(x, y, w)
+            local Width = MathFloor((w - 57) * Indicator.Display)
+            if Width < 1 then
+                return nil
+            end
+            return Vector2New(x + 48, y + 22), Vector2New(Width, 5)
+        end, Th('Accent'), 4)
+
+        local Weapon
+        Weapon = self:DrawText(Indicator, '', function(x, y, w)
+            Weapon.D.Text = Library:Fit(Indicator.WeaponText, w - 48 - 52)
+            return Vector2New(x + 48, y + 29)
+        end, Th('Text Dim'), 3)
+
+        local Hp
+        Hp = self:DrawText(Indicator, '', function(x, y, w)
+            Hp.D.Text = Indicator.HpText
+            return Vector2New(x + w - 8 - Library:TextWidth(Indicator.HpText), y + 29)
+        end, Th('Text'), 3)
+
+        -- reads the target's current state; safe when the player or character is missing
+        function Indicator:Poll()
+            local Player = Indicator.Player
+
+            if Player and (Player.Parent ~= Players or Player == Indicator.Ignored) then
+                Player = nil
+                Indicator.Player = nil
+            end
+
+            if not Player and Indicator.Query then
+                Player = Library:FindPlayer(Indicator.Query)
+                if Player == Indicator.Ignored then
+                    Player = nil
+                end
+                Indicator.Player = Player
+            end
+
+            local NameText = Indicator.Query or 'no target'
+            local DistText, WeaponText, HpText, Fraction = '--', 'not in game', '0 hp', 0
+
+            if Player then
+                NameText = Player.Name
+
+                local Character = Player.Character
+                local Humanoid = Character and Character:FindFirstChildOfClass('Humanoid')
+
+                if Humanoid then
+                    Fraction = MathClamp(Humanoid.Health / MathMax(Humanoid.MaxHealth, 1), 0, 1)
+                    HpText = MathFloor(Humanoid.Health) .. ' hp'
+
+                    local Tool = Character:FindFirstChildOfClass('Tool')
+                    WeaponText = Tool and Tool.Name or 'no weapon'
+
+                    local LocalCharacter = Players.LocalPlayer and Players.LocalPlayer.Character
+                    local LocalRoot = LocalCharacter and LocalCharacter:FindFirstChild('HumanoidRootPart')
+                    local Root = Character:FindFirstChild('HumanoidRootPart')
+
+                    if LocalRoot and Root then
+                        DistText = MathFloor((LocalRoot.Position - Root.Position).Magnitude) .. 'm'
+                    end
+                else
+                    WeaponText = 'dead'
+                end
+            end
+
+            local Changed = NameText ~= Indicator.NameText
+                or DistText ~= Indicator.DistText
+                or WeaponText ~= Indicator.WeaponText
+                or HpText ~= Indicator.HpText
+
+            Indicator.NameText, Indicator.DistText = NameText, DistText
+            Indicator.WeaponText, Indicator.HpText = WeaponText, HpText
+
+            if Fraction ~= Indicator.Fraction then
+                Indicator.Fraction = Fraction
+                Library:Tween(Indicator, 'Display', Fraction, 0.2)
+            elseif Changed then
+                Library:Refresh(Indicator)
+            end
+
+            if Changed then
+                Library:Refresh(Indicator)
+            end
+        end
+
+        function Indicator:SetTarget(NewTarget)
+            if typeof(NewTarget) == 'Instance' and NewTarget:IsA('Player') then
+                Indicator.Query = NewTarget.Name
+            elseif type(NewTarget) == 'string' and NewTarget ~= '' then
+                Indicator.Query = NewTarget
+            else
+                Indicator.Query = nil
+            end
+
+            Indicator.Player = nil
+            Indicator.Ignored = nil
+            pcall(Indicator.Poll, Indicator)
+        end
+
+        function Indicator:GetTarget()
+            return Indicator.Player
+        end
+
+        function Indicator:SetVisibility(Bool)
+            Indicator.Shown = Bool
+            Library:Refresh(Indicator)
+        end
+
+        function Indicator:Destroy()
+            for _, Connection in Indicator.Connections do
+                pcall(function()
+                    Connection.Connection:Disconnect()
+                end)
+            end
+
+            for Index = #Library.Hits, 1, -1 do
+                if Library.Hits[Index].Owner == Indicator then
+                    TableRemove(Library.Hits, Index)
+                end
+            end
+
+            Library:RemoveOwner(Indicator)
+        end
+
+        local Accumulated = 0
+        TableInsert(Indicator.Connections, Library:Connect(RunService.Heartbeat, function(Delta)
+            Accumulated += Delta
+            if Accumulated >= 0.1 then
+                Accumulated = 0
+                pcall(Indicator.Poll, Indicator)
+            end
+        end))
+
+        -- when the target leaves, drop them instead of erroring; if the name comes back, pick them up again
+        TableInsert(Indicator.Connections, Library:Connect(Players.PlayerRemoving, function(Player)
+            if Indicator.Player == Player then
+                Indicator.Ignored = Player
+                Indicator.Player = nil
+                pcall(Indicator.Poll, Indicator)
+            end
+        end))
+
+        TableInsert(Indicator.Connections, Library:Connect(Players.PlayerAdded, function()
+            if not Indicator.Player and Indicator.Query then
+                task.defer(function()
+                    pcall(Indicator.Poll, Indicator)
+                end)
+            end
+        end))
+
+        self:MakeDraggable(Indicator, function()
+            return Indicator.X, Indicator.Y, Indicator.Width, Indicator.Height
+        end, function()
+            Library:Refresh(Indicator)
+        end)
+
+        Indicator:SetTarget(Target)
+        Library:Refresh(Indicator)
+
+        return Indicator
+    end
+
     -- Config section helper (textbox + list + buttons)
     Library.Pages.ConfigSection = function(self, Data)
         Data = Data or {}
@@ -4438,7 +4701,6 @@ do
 end
 
 GetGenv().Library = Library
-
 
 
 return Library
