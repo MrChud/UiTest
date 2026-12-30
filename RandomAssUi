@@ -1,0 +1,410 @@
+-- Drawing-based UI. Requires Drawing.new and Roblox client services.
+local Library
+
+do
+    Library = {}
+    Library.__index = Library
+    local UserInputService = game:GetService('UserInputService')
+    local RunService = game:GetService('RunService')
+    local HttpService = game:GetService('HttpService')
+    local Vector2New = Vector2.new
+    local FromRGB = Color3.fromRGB
+    local Presets = {
+        Violet = FromRGB(151, 148, 255), Ocean = FromRGB(92, 178, 255),
+        Mint = FromRGB(92, 214, 173), Rose = FromRGB(239, 125, 177),
+        Amber = FromRGB(239, 184, 95)
+    }
+    local DefaultTheme = {
+        background = FromRGB(24, 24, 25), panel = FromRGB(31, 31, 32), border = FromRGB(49, 49, 50),
+        dark = FromRGB(20, 20, 21), control = FromRGB(40, 40, 41),
+        text = FromRGB(182, 182, 184), muted = FromRGB(125, 125, 128), accent = Presets.Violet
+    }
+    local function Copy(Theme)
+        local Object = {}
+        for Key, Value in pairs(Theme) do Object[Key] = Value end
+        return Object
+    end
+
+    -- Window creation
+    Library.new = function(Options)
+        Options = Options or {}
+        assert(Drawing and Drawing.new, 'This library requires Drawing.new')
+        local self = setmetatable({
+            Title = Options.Title or 'spectralscripts', Build = Options.Build or 'developer',
+            Scale = Options.Scale or 1, Position = Options.Position or Vector2New(100, 100),
+            ToggleKey = Options.ToggleKey or Enum.KeyCode.RightShift,
+            Theme = Copy(DefaultTheme), Tabs = {}, Flags = {}, Objects = {}, Hits = {},
+            Connections = {}, Configs = {}, Visible = true, Selected = nil,
+            popup = nil, drag = nil, dirty = true, alive = true,
+            ConfigFile = Options.ConfigFile or 'DrawingUI_configs.json'
+        }, Library)
+        self.Connections[1] = UserInputService.InputBegan:Connect(function(i, Processed)
+            if i.KeyCode == self.ToggleKey and not UserInputService:GetFocusedTextBox() then
+                self.Visible = not self.Visible
+                self.popup = nil
+                self.drag = nil
+                self.dirty = true
+            elseif i.UserInputType == Enum.UserInputType.MouseButton1 and self.Visible then
+                self:_click(UserInputService:GetMouseLocation())
+            end
+        end)
+        self.Connections[2] = UserInputService.InputEnded:Connect(function(i)
+            if i.UserInputType == Enum.UserInputType.MouseButton1 then self.drag = nil end
+        end)
+        local LastPosition = Vector2New(-1, -1)
+        self.Connections[3] = RunService.RenderStepped:Connect(function()
+            local Position = UserInputService:GetMouseLocation()
+            if self.drag and self.Visible and Position ~= LastPosition then
+                if self.drag.kind == 'window' then
+                    self.Position = Position - self.drag.offset
+                else
+                    local Drag = self.drag
+                    self:_set(Drag.item, Drag.item.min + math.clamp((Position.X - Drag.x)/Drag.w, 0, 1)*(Drag.item.max-Drag.item.min))
+                end
+                self.dirty = true
+            end
+            LastPosition = Position
+            if self.dirty then self:_render() end
+        end)
+        return self
+    end
+
+    -- Drawing helpers
+    Library._clear = function(self)
+        for _, Object in ipairs(self.Objects) do pcall(function() Object:Remove() end) end
+        self.Objects = {}
+        self.Hits = {}
+    end
+
+    Library._point = function(self, x, y)
+        return self.Position + Vector2New(x, y)*self.Scale
+    end
+
+    Library._draw = function(self, Kind, Properties)
+        local Object = Drawing.new(Kind)
+        for Key, Value in pairs(Properties) do Object[Key] = Value end
+        Object.Visible = true
+        table.insert(self.Objects, Object)
+        return Object
+    end
+
+    Library._rect = function(self, x, y, w, h, Color)
+        if w <= 0 or h <= 0 then return end
+        self:_draw('Square', {Position = self:_point(x, y), Size = Vector2New(w, h)*self.Scale,
+            Color = Color, Filled = true, Thickness = 1, Transparency = 1})
+    end
+
+    Library._box = function(self, x, y, w, h, Fill)
+        self:_rect(x, y, w, h, self.Theme.border)
+        self:_rect(x+1, y+1, w-2, h-2, Fill)
+    end
+
+    Library._text = function(self, x, y, s, Color, Size, Center)
+        self:_draw('Text', {Position = self:_point(x, y), Text = tostring(s), Color = Color,
+            Size = (Size or 12)*self.Scale, Font = 2, Center = Center or false, Outline = false, Transparency = 1})
+    end
+
+    Library._hit = function(self, x, y, w, Hit, Callback)
+        local Position = self:_point(x, y)
+        table.insert(self.Hits, {p = Position, size = Vector2New(w, h)*self.Scale, fn = Callback})
+    end
+
+    Library._click = function(self, Position)
+        for Index = #self.Hits, 1, -1 do
+            local Hit = self.Hits[Index]
+            if Position.X>=Hit.p.X and Position.Y>=Hit.p.Y and Position.X<Hit.p.X+Hit.size.X and Position.Y<Hit.p.Y+Hit.size.Y then
+                Hit.fn(Position)
+                self.dirty = true
+                return
+            end
+        end
+        self.popup = nil
+        self.dirty = true
+    end
+
+    Library.SetTitle = function(self, Title) self.Title = tostring(Title); self.dirty = true end
+
+    Library.SetTheme = function(self, theme)
+        for Key, Value in pairs(theme) do if self.Theme[Key] and typeof(Value)=='Color3' then self.Theme[Key] = Value end end
+        self.dirty = true
+    end
+
+    -- Tabs and sections
+    Library.Tab = function(self, Name, Options)
+        local Tab = {Name = Name, Sections = {}, Subtabs = {}, Library = self, Bottom = Options and Options.Bottom}
+        table.insert(self.Tabs, Tab)
+        if not self.Selected then self.Selected = Tab end
+        Tab.Section = function(self, Name, Side, Subtab)
+            local Section = {Name = Name, Side = Side or 'Left', Items = {}, Subtab = Subtab}
+            table.insert(self.Sections, Section)
+            local LibraryRef = self.Library
+            local Add = function(Kind, Label, Options)
+                Options = Options or {}
+                local Item = Copy(Options)
+                Item.kind = Kind; Item.label = Label
+                Item.flag = Options.Flag or (Name..'/'..Label)
+                Item.value = Options.Default
+                if Kind=='toggle' and Item.value==nil then Item.value = false end
+                if Kind=='slider' then
+                    Item.min = Options.Min or 0; Item.max = Options.Max or 100
+                    assert(Item.max>Item.min,'Slider Max must exceed Min')
+                    Item.value = Item.value or Item.min
+                    Item.step = Options.Step or 1
+                    assert(Item.step>0,'Slider Step must be positive')
+                end
+                if Kind=='dropdown' then
+                    Item.values = Options.Values or {}
+                    Item.value = Item.value or Item.values[1]
+                end
+                if Kind~='button' then LibraryRef.Flags[Item.flag] = Item.value end
+                table.insert(Section.Items, Item); LibraryRef.dirty = true
+                return Item
+            end
+            Section.Toggle = function(self, Label, Options) return Add('toggle', Label, Options) end
+            Section.Slider = function(self, Label, Options) return Add('slider', Label, Options) end
+            Section.Dropdown = function(self, Label, Options) return Add('dropdown', Label, Options) end
+            Section.Button = function(self, Label, Callback) return Add('button', Label, {Callback = Callback}) end
+            return Section
+        end
+        Tab.Subtab = function(self, Name)
+            table.insert(self.Subtabs, Name)
+            self.ActiveSubtab = self.ActiveSubtab or Name
+            self.Library.dirty = true
+            return Name
+        end
+        self.dirty = true
+        return Tab
+    end
+
+    Library._set = function(self, Item, Value)
+        if Item.kind=='slider' then
+            Value = math.clamp(Item.min+math.floor((Value-Item.min)/Item.step+0.5)*Item.step, Item.min, Item.max)
+        end
+        Item.value = Value
+        self.Flags[Item.flag] = Value
+        if Item.Callback then task.spawn(Item.Callback, Value) end
+        self.dirty = true
+    end
+
+    Library.Set = function(self, Flag, Value)
+        for _, Theme in ipairs(self.Tabs) do
+            for _, s in ipairs(Theme.Sections) do
+                for _, i in ipairs(s.Items) do
+                    if i.flag==Flag and i.kind~='button' then self:_set(i, Value); return true end
+                end
+            end
+        end
+        return false
+    end
+
+    Library.Get = function(self, Flag) return self.Flags[Flag] end
+
+    -- Configs and themes
+    Library.SaveConfig = function(self, Slot)
+        local values = {}
+        for Key, Value in pairs(self.Flags) do
+            if type(Value)=='boolean' or type(Value)=='number' or type(Value)=='string' then values[Key] = Value end
+        end
+        local a = self.Theme.accent
+        self.Configs[Slot] = {flags = values, accent = {a.R, a.G, a.B}}
+        if writefile then
+            local ok, err = pcall(function() writefile(self.ConfigFile, HttpService:JSONEncode(self.Configs)) end)
+            if not ok then warn('Config write failed: '..tostring(err)) end
+        end
+    end
+
+    Library.LoadConfig = function(self, Slot)
+        local Config = self.Configs[Slot]
+        if not Config then return false end
+        for Key, Value in pairs(Config.flags or {}) do self:Set(Key, Value) end
+        if Config.accent and #Config.accent==3 then self:SetTheme({accent = Color3.new(table.unpack(Config.accent))}) end
+        return true
+    end
+
+    Library.RefreshConfigs = function(self)
+        if readfile and isfile then
+            local ok, data = pcall(function()
+                if isfile(self.ConfigFile) then return HttpService:JSONDecode(readfile(self.ConfigFile)) end
+            end)
+            if ok and type(data)=='table' then self.Configs = data end
+        end
+    end
+    -- Adds appearance and config controls to any existing tab.
+
+    Library.Settings = function(self, Tab)
+        assert(Tab and Tab.Library==self,'Pass a tab created by this library')
+        self:RefreshConfigs()
+        local Appearance = Tab:Section('themes','Left')
+        local Names = {'Violet','Ocean','Mint','Rose','Amber'}
+        local Red, Green, Blue
+        Appearance:Dropdown('preset', {Values = Names, Default = 'Violet', Flag = 'settings/theme',
+            Callback = function(Value)
+                local c = Presets[Value]
+                if c then
+                    self:SetTheme({accent = c})
+                    for _, entry in ipairs({{Red, c.R}, {Green, c.G}, {Blue, c.B}}) do
+                        if entry[1] then
+                            entry[1].value = math.floor(entry[2]*255+0.5)
+                            self.Flags[entry[1].flag] = entry[1].value
+                        end
+                    end
+                end
+            end})
+        local r, g, b = self.Theme.accent.R*255, self.Theme.accent.G*255, self.Theme.accent.B*255
+        local function apply() self:SetTheme({accent = FromRGB(r, g, b)}) end
+        local function ApplySliders()
+            self:SetTheme({accent = FromRGB(Red.value, Green.value, Blue.value)})
+        end
+        Red = Appearance:Slider('red', {Min = 0, Max = 255, Default = math.floor(r), Flag = 'settings/red', Callback = ApplySliders})
+        Green = Appearance:Slider('green', {Min = 0, Max = 255, Default = math.floor(g), Flag = 'settings/green', Callback = ApplySliders})
+        Blue = Appearance:Slider('blue', {Min = 0, Max = 255, Default = math.floor(b), Flag = 'settings/blue', Callback = ApplySliders})
+        local Configs = Tab:Section('configs','Right')
+        local Slot = '1'
+        Configs:Dropdown('slot', {Values = {'1','2','3','4','5'}, Default = '1',
+            Flag = 'settings/slot', Callback = function(Value) Slot = Value end})
+        Configs:Button('save', function() self:SaveConfig(Slot) end)
+        Configs:Button('load', function() self:LoadConfig(Slot) end)
+        return Tab
+    end
+
+    -- Layout and rendering
+    Library._render = function(self)
+        self.dirty = false
+        self:_clear()
+        if not self.Visible or not self.alive then return end
+        local Theme = self.Theme
+        self:_box(0, 0, 440, 384, Theme.background)
+        self:_rect(1, 1, 438, 2, Theme.accent)
+        self:_box(4, 5, 432, 19, Theme.panel)
+        local TitleText = self.Title
+        local Suffix = self.Title:sub(-7)=='scripts' and 'scripts' or ''
+        if Suffix~='' then TitleText = self.Title:sub(1, -8) end
+        local Title = self:_draw('Text', {Position = self:_point(8, 6), Text = TitleText, Color = Theme.text,
+            Size = 12*self.Scale, Font = 2, Center = false, Outline = false, Transparency = 1})
+        if Suffix~='' then
+            self:_draw('Text', {Position = Title.Position+Vector2New(Title.TextBounds.X, 0), Text = Suffix,
+                Color = Theme.accent, Size = 12*self.Scale, Font = 2, Center = false, Outline = false, Transparency = 1})
+        end
+        self:_text(432, 6,'', Theme.text, 11)
+        -- Right aligned build label using Drawing text bounds.
+        local Label = 'build : '..self.Build
+        local Object = self:_draw('Text', {Position = self:_point(0, 7), Text = Label, Color = Theme.accent,
+            Size = 11*self.Scale, Font = 2, Center = false, Outline = false, Transparency = 1})
+        Object.Position = self:_point(431, 7)-Vector2New(Object.TextBounds.X, 0)
+        self:_hit(0, 0, 440, 24, function(Position) self.drag = {kind = 'window', offset = Position-self.Position} end)
+        self:_box(5, 28, 105, 350, Theme.panel)
+        self:_box(114, 28, 321, 350, Theme.panel)
+        local topIndex, bottomIndex = 0, 0
+        local bottomCount = 0
+        for _, Tab in ipairs(self.Tabs) do if Tab.Bottom then bottomCount = bottomCount+1 end end
+        for _, Tab in ipairs(self.Tabs) do
+            local y
+            if Tab.Bottom then
+                y = 374-bottomCount*27+bottomIndex*27
+                bottomIndex = bottomIndex+1
+            else
+                y = 34+topIndex*27
+                topIndex = topIndex+1
+            end
+            if y+24<=375 then
+                self:_rect(20, y, 76, 23, self.Selected==Tab and Theme.control or Theme.panel)
+                self:_text(58, y+4, Tab.Name, self.Selected==Tab and Theme.accent or Theme.text, 11, true)
+                self:_hit(12, y, 92, 24, function() self.Selected = Tab; self.popup = nil end)
+            end
+        end
+        local Tab = self.Selected
+        if not Tab then return end
+        if #Tab.Subtabs>0 then
+            local w = 304/#Tab.Subtabs
+            self:_box(120, 34, 306, 23, Theme.background)
+            for Index, Name in ipairs(Tab.Subtabs) do
+                local x = 121+(Index-1)*w
+                if Name==Tab.ActiveSubtab then self:_rect(x, 35, w-1, 20, Theme.control) end
+                self:_text(x+w/2, 39, Name, Name==Tab.ActiveSubtab and Theme.accent or Theme.text, 11, true)
+                self:_hit(x, 34, w, 23, function() Tab.ActiveSubtab = Name; self.popup = nil end)
+            end
+        end
+        local Positions = {Left = 71, Right = 71}
+        local DrawPopup = nil
+        for _, Section in ipairs(Tab.Sections) do
+            if not Section.Subtab or Section.Subtab==Tab.ActiveSubtab then
+                local Side = Section.Side=='Right' and 'Right' or 'Left'
+                local x = Side=='Left' and 124 or 274
+                local y = Positions[Side]
+                self:_rect(x, y+4, 145, 1, Theme.accent)
+                self:_rect(x+4, y, math.min(100, #Section.Name*6+8), 10, Theme.panel)
+                self:_text(x+6, y-3, Section.Name, Theme.text, 12)
+                y = y+15
+                for _, Item in ipairs(Section.Items) do
+                    local i = Item
+                    if y+14>373 then break end
+                    if i.kind=='toggle' then
+                        self:_box(x+7, y+1, 8, 8, i.value and Theme.accent or Theme.control)
+                        self:_text(x+20, y-3, i.label, i.value and Theme.text or Theme.muted, 11)
+                        self:_hit(x+4, y-3, 138, 14, function() self:_set(i, not i.value) end)
+                        y = y+14
+                    elseif i.kind=='slider' then
+                        self:_text(x+7, y-3, i.label, Theme.text, 11)
+                        local BarX, BarY, BarWidth = x+8, y+11, 129
+                        self:_box(BarX, BarY, BarWidth, 11, Theme.control)
+                        local Fill = (BarWidth-4)*math.clamp((i.value-i.min)/(i.max-i.min), 0, 1)
+                        local Shade = Theme.accent:Lerp(Theme.control, 0.42)
+                        for Part = 0, 11 do
+                            local Start = Fill*Part/12
+                            local Finish = Fill*(Part+1)/12
+                            self:_rect(BarX+2+Start, BarY+2, Finish-Start+0.1, 7, Shade:Lerp(Theme.accent, Part/11))
+                        end
+                        local Display = tostring(i.value)
+                        if i.Suffix then Display = Display..i.Suffix end
+                        self:_text(BarX+BarWidth/2, BarY-2, Display, Theme.text, 10, true)
+                        self:_hit(BarX, BarY-2, BarWidth, 15, function(Position)
+                            local PointerX = self:_point(BarX+2, BarY).X
+                            local Width = (BarWidth-4)*self.Scale
+                            self.drag = {kind = 'slider', item = i, x = PointerX, w = Width}
+                            self:_set(i, i.min+math.clamp((Position.X-PointerX)/Width, 0, 1)*(i.max-i.min))
+                        end)
+                        y = y+29
+                    elseif i.kind=='dropdown' then
+                        self:_text(x+7, y-3, i.label, Theme.muted, 11)
+                        local BarX, BarY = x+7, y+10
+                        self:_box(BarX, BarY, 132, 15, Theme.control)
+                        self:_text(BarX+4, BarY-1, i.value or '', Theme.text, 11)
+                        self:_text(BarX+120, BarY-1,'+', Theme.muted, 11)
+                        self:_hit(BarX, BarY, 132, 15, function() self.popup = self.popup~=i and i or nil end)
+                        if self.popup==i then
+                            DrawPopup = function()
+                                local PopupY = math.min(BarY+15, 372-#i.values*15)
+                                for Index, Value in ipairs(i.values) do
+                                    local RowY = PopupY+(Index-1)*15
+                                    self:_box(BarX, RowY, 132, 15, Theme.control)
+                                    self:_text(BarX+4, RowY-1, Value, Theme.text, 11)
+                                    self:_hit(BarX, RowY, 132, 15, function() self:_set(i, Value); self.popup = nil end)
+                                end
+                            end
+                        end
+                        y = y+29
+                    elseif i.kind=='button' then
+                        self:_box(x+7, y, 132, 17, Theme.control)
+                        self:_text(x+73, y-1, i.label, Theme.text, 11, true)
+                        self:_hit(x+7, y, 132, 17, function() if i.Callback then task.spawn(i.Callback) end end)
+                        y = y+21
+                    end
+                end
+                Positions[Side] = y+9
+            end
+        end
+        if DrawPopup then DrawPopup() end
+    end
+
+    Library.Destroy = function(self)
+        self.alive = false
+        for _, c in ipairs(self.Connections) do c:Disconnect() end
+        self:_clear()
+    end
+end
+
+return Library
+
+
+
+
