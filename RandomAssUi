@@ -1,410 +1,3123 @@
--- Drawing-based UI. Requires Drawing.new and Roblox client services.
-local Library
+--[[
+    Spectral - Drawing.new UI library (replica of the "spectralscripts" layout)
+    Same code layout as Frost (Window > Page > SubPage > Section > Elements).
 
+    Library:Window({ Name = 'spectral', Suffix = 'scripts', Build = 'developer', Size = Vector2 })
+    Window:Page({ Name, Columns, Bottom })      -- sidebar tab, Bottom = true pins it to the bottom
+    Page:SubPage({ Name, Columns })              -- tabs along the top of the main panel
+    Page/SubPage:Section({ Name, Side })         -- groupbox
+
+    Section:Toggle({ Name, Default, Flag, Callback, Indent })
+    Section:Slider({ Name, Min, Max, Decimals, Default, Suffix, Flag, Callback, Indent })
+    Section:Dropdown({ Name, Items, Default, Multi, Flag, Callback, Indent })
+    Section:Textbox / Button / Label / Divider
+    Toggle/Label:Keybind({ Name, Mode, Default, Flag, Callback })   -- the little "none" box
+    Toggle/Label:Settings({ Width })                                  -- the "..." popup
+    Indent = true draws the tree connector (like head scale / body scale)
+    Library:Notification(Text, Duration, Color)
+]]
+
+local LoadingTick = os.clock()
+
+local GetGenv = getgenv or function()
+    return _G
+end
+
+if GetGenv().Library then
+    pcall(function()
+        GetGenv().Library:Unload()
+    end)
+end
+
+local Library
 do
-    Library = {}
-    Library.__index = Library
     local UserInputService = game:GetService('UserInputService')
-    local RunService = game:GetService('RunService')
+    local Workspace = game:GetService('Workspace')
     local HttpService = game:GetService('HttpService')
-    local Vector2New = Vector2.new
+    local RunService = game:GetService('RunService')
+
     local FromRGB = Color3.fromRGB
-    local Presets = {
-        Violet = FromRGB(151, 148, 255), Ocean = FromRGB(92, 178, 255),
-        Mint = FromRGB(92, 214, 173), Rose = FromRGB(239, 125, 177),
-        Amber = FromRGB(239, 184, 95)
+    local FromHSV = Color3.fromHSV
+    local FromHex = Color3.fromHex
+
+    local Vector2New = Vector2.new
+
+    local MathClamp = math.clamp
+    local MathFloor = math.floor
+    local MathMax = math.max
+    local MathMin = math.min
+    local MathHuge = math.huge
+
+    local TableInsert = table.insert
+    local TableFind = table.find
+    local TableRemove = table.remove
+    local TableConcat = table.concat
+    local TableUnpack = table.unpack
+
+    local StringFormat = string.format
+
+    Library = {
+        Flags = {},
+
+        Theme = {
+            ['Background'] = FromRGB(40, 38, 46),
+            ['Inline'] = FromRGB(30, 29, 36),
+            ['Page Background'] = FromRGB(30, 29, 36),
+            ['Border'] = FromRGB(14, 14, 18),
+            ['Outline'] = FromRGB(64, 62, 74),
+            ['Accent'] = FromRGB(142, 130, 238),
+            ['Element'] = FromRGB(26, 25, 31),
+            ['Hovered Element'] = FromRGB(36, 35, 43),
+            ['Selected'] = FromRGB(54, 52, 63),
+            ['Text'] = FromRGB(222, 222, 228),
+            ['Text Dim'] = FromRGB(150, 148, 160),
+            ['Text Border'] = FromRGB(0, 0, 0),
+            ['Title Start'] = FromRGB(142, 130, 238),
+            ['Title End'] = FromRGB(255, 255, 255),
+        },
+
+        MenuKeybind = Enum.KeyCode.RightShift,
+
+        Font = (Drawing.Fonts and Drawing.Fonts.Plex) or 2,
+        TextSize = 12,
+
+        Folders = {
+            Directory = 'Spectral',
+            Configs = 'Spectral/Configs',
+        },
+
+        -- Ignore below
+        Pages = {},
+        Sections = {},
+        Windows = {},
+        Hits = {},
+        Entries = {},
+        Popups = {},
+        Keybinds = {},
+        Notifications = {},
+        ConfigLists = {},
+        Connections = {},
+        Threads = {},
+        SetFlags = {},
+        Anims = {},
+
+        UnnamedFlags = 0,
+        CurrentConfig = 'none',
+
+        Typing = nil,
+        Binding = nil,
+        Dragging = nil,
+        Hovered = nil,
+        Picker = nil,
+        KeyList = nil,
+        Scratch = nil,
+        Unloaded = false,
     }
-    local DefaultTheme = {
-        background = FromRGB(24, 24, 25), panel = FromRGB(31, 31, 32), border = FromRGB(49, 49, 50),
-        dark = FromRGB(20, 20, 21), control = FromRGB(40, 40, 41),
-        text = FromRGB(182, 182, 184), muted = FromRGB(125, 125, 128), accent = Presets.Violet
-    }
-    local function Copy(Theme)
-        local Object = {}
-        for Key, Value in pairs(Theme) do Object[Key] = Value end
-        return Object
+
+    Library.__index = Library
+    Library.Sections.__index = Library.Sections
+    Library.Pages.__index = Library.Pages
+
+    local Th = function(Name)
+        return function()
+            return Library.Theme[Name]
+        end
     end
 
-    -- Window creation
-    Library.new = function(Options)
-        Options = Options or {}
-        assert(Drawing and Drawing.new, 'This library requires Drawing.new')
-        local self = setmetatable({
-            Title = Options.Title or 'spectralscripts', Build = Options.Build or 'developer',
-            Scale = Options.Scale or 1, Position = Options.Position or Vector2New(100, 100),
-            ToggleKey = Options.ToggleKey or Enum.KeyCode.RightShift,
-            Theme = Copy(DefaultTheme), Tabs = {}, Flags = {}, Objects = {}, Hits = {},
-            Connections = {}, Configs = {}, Visible = true, Selected = nil,
-            popup = nil, drag = nil, dirty = true, alive = true,
-            ConfigFile = Options.ConfigFile or 'DrawingUI_configs.json'
-        }, Library)
-        self.Connections[1] = UserInputService.InputBegan:Connect(function(i, Processed)
-            if i.KeyCode == self.ToggleKey and not UserInputService:GetFocusedTextBox() then
-                self.Visible = not self.Visible
-                self.popup = nil
-                self.drag = nil
-                self.dirty = true
-            elseif i.UserInputType == Enum.UserInputType.MouseButton1 and self.Visible then
-                self:_click(UserInputService:GetMouseLocation())
+    local ParentPopup = function(Element)
+        return Element.Container and Element.Container.IsPopup and Element.Container or nil
+    end
+
+    local KeyNames = {
+        Backspace = 'Back', Return = 'Enter', LeftShift = 'LShift', RightShift = 'RShift',
+        LeftControl = 'LCtrl', RightControl = 'RCtrl', LeftAlt = 'LAlt', RightAlt = 'RAlt',
+        Insert = 'Ins', Delete = 'Del', PageUp = 'PgUp', PageDown = 'PgDn', Escape = 'Esc',
+        CapsLock = 'Caps', Backquote = '`', Minus = '-', Equals = '=', LeftBracket = '[',
+        RightBracket = ']', BackSlash = '\\', Semicolon = ';', Quote = "'", Comma = ',',
+        Period = '.', Slash = '/', Zero = '0', One = '1', Two = '2', Three = '3', Four = '4',
+        Five = '5', Six = '6', Seven = '7', Eight = '8', Nine = '9',
+    }
+
+    local DigitNames = {
+        Zero = '0', One = '1', Two = '2', Three = '3', Four = '4',
+        Five = '5', Six = '6', Seven = '7', Eight = '8', Nine = '9',
+    }
+
+    local SymbolKeys = {
+        Minus = '-', Equals = '=', LeftBracket = '[', RightBracket = ']', BackSlash = '\\',
+        Semicolon = ';', Quote = "'", Comma = ',', Period = '.', Slash = '/', Backquote = '`',
+        Space = ' ',
+    }
+
+    local ShiftMap = {
+        ['1'] = '!', ['2'] = '@', ['3'] = '#', ['4'] = '$', ['5'] = '%', ['6'] = '^',
+        ['7'] = '&', ['8'] = '*', ['9'] = '(', ['0'] = ')', ['-'] = '_', ['='] = '+',
+        ['['] = '{', [']'] = '}', ['\\'] = '|', [';'] = ':', ["'"] = '"', [','] = '<',
+        ['.'] = '>', ['/'] = '?', ['`'] = '~',
+    }
+
+    -- Files
+    local CanFile = isfolder and makefolder and writefile and readfile and isfile and listfiles and delfile
+    if CanFile then
+        pcall(function()
+            if not isfolder(Library.Folders.Directory) then
+                makefolder(Library.Folders.Directory)
+            end
+            if not isfolder(Library.Folders.Configs) then
+                makefolder(Library.Folders.Configs)
             end
         end)
-        self.Connections[2] = UserInputService.InputEnded:Connect(function(i)
-            if i.UserInputType == Enum.UserInputType.MouseButton1 then self.drag = nil end
-        end)
-        local LastPosition = Vector2New(-1, -1)
-        self.Connections[3] = RunService.RenderStepped:Connect(function()
-            local Position = UserInputService:GetMouseLocation()
-            if self.drag and self.Visible and Position ~= LastPosition then
-                if self.drag.kind == 'window' then
-                    self.Position = Position - self.drag.offset
-                else
-                    local Drag = self.drag
-                    self:_set(Drag.item, Drag.item.min + math.clamp((Position.X - Drag.x)/Drag.w, 0, 1)*(Drag.item.max-Drag.item.min))
-                end
-                self.dirty = true
+    end
+
+    -- Text measuring
+    Library.Scratch = Drawing.new('Text')
+    Library.Scratch.Font = Library.Font
+    Library.Scratch.Size = Library.TextSize
+    Library.Scratch.Outline = false
+    Library.Scratch.Position = Vector2New(-2000, -2000)
+    Library.Scratch.Transparency = 0
+    Library.Scratch.Visible = true
+
+    Library.TextWidth = function(self, Text)
+        self.Scratch.Text = Text
+        local Bounds = self.Scratch.TextBounds
+        local Width = Bounds and Bounds.X or 0
+        if Width <= 0 and #Text > 0 then
+            Width = #Text * 6.5
+        end
+        return Width
+    end
+
+    Library.Fit = function(self, Text, MaxWidth, Tail)
+        if self:TextWidth(Text) <= MaxWidth then
+            return Text
+        end
+
+        if Tail then
+            while #Text > 0 and self:TextWidth(Text) > MaxWidth do
+                Text = Text:sub(2)
             end
-            LastPosition = Position
-            if self.dirty then self:_render() end
+            return Text
+        end
+
+        while #Text > 0 and self:TextWidth(Text .. '...') > MaxWidth do
+            Text = Text:sub(1, -2)
+        end
+        return Text .. '...'
+    end
+
+    Library.SetFont = function(self, Font)
+        self.Font = Font
+        self.Scratch.Font = Font
+
+        for _, Entry in self.Entries do
+            if Entry.Class == 'Text' then
+                Entry.D.Font = Font
+            end
+        end
+
+        for _, Window in self.Windows do
+            self:LayoutWindow(Window)
+        end
+    end
+
+    Library.Viewport = function(self)
+        local Camera = Workspace.CurrentCamera
+        return Camera and Camera.ViewportSize or Vector2New(1920, 1080)
+    end
+
+    Library.Round = function(self, Number, Float)
+        local Multiplier = 1 / (Float or 1)
+        return MathFloor(Number * Multiplier + 0.5) / Multiplier
+    end
+
+    Library.Thread = function(self, Function)
+        local NewThread = task.spawn(Function)
+        TableInsert(self.Threads, NewThread)
+        return NewThread
+    end
+
+    Library.Connect = function(self, Event, Callback, Name)
+        local NewConnection = {
+            Event = Event,
+            Callback = Callback,
+            Name = Name or ('Connection_' .. (#self.Connections + 1)),
+            Connection = Event:Connect(Callback),
+        }
+        TableInsert(self.Connections, NewConnection)
+        return NewConnection
+    end
+
+    Library.Disconnect = function(self, Name)
+        for _, Connection in self.Connections do
+            if Connection.Name == Name then
+                Connection.Connection:Disconnect()
+                break
+            end
+        end
+    end
+
+    Library.SafeCall = function(self, Function, ...)
+        local Success, Result = pcall(Function, ...)
+
+        if not Success then
+            warn(Result)
+            Library:Notification(
+                'Error caught in function, report this to the devs:\n' .. tostring(Result),
+                5,
+                FromRGB(255, 0, 0)
+            )
+            return false
+        end
+
+        return Success
+    end
+
+    Library.NextFlag = function(self)
+        self.UnnamedFlags += 1
+        return StringFormat('Flag_%s_%s', self.UnnamedFlags, HttpService:GenerateGUID(false))
+    end
+
+    Library.Unload = function(self)
+        self.Unloaded = true
+
+        for _, Value in self.Connections do
+            pcall(function()
+                Value.Connection:Disconnect()
+            end)
+        end
+
+        for _, Value in self.Threads do
+            pcall(task.cancel, Value)
+        end
+
+        for _, Entry in self.Entries do
+            pcall(function()
+                Entry.D:Remove()
+            end)
+        end
+
+        pcall(function()
+            self.Scratch:Remove()
         end)
-        return self
+
+        self.Entries = {}
+        GetGenv().Library = nil
+    end
+
+    -- Keys
+    Library.KeyName = function(self, Key)
+        if not Key then
+            return 'None'
+        end
+
+        if Key.EnumType == Enum.UserInputType then
+            if Key == Enum.UserInputType.MouseButton1 then
+                return 'MB1'
+            elseif Key == Enum.UserInputType.MouseButton2 then
+                return 'MB2'
+            elseif Key == Enum.UserInputType.MouseButton3 then
+                return 'MB3'
+            end
+        end
+
+        return KeyNames[Key.Name] or Key.Name
+    end
+
+    Library.ParseKey = function(self, Value)
+        if typeof(Value) == 'EnumItem' then
+            return Value
+        end
+
+        if type(Value) ~= 'string' or Value == 'None' then
+            return nil
+        end
+
+        local Type, Name = Value:match('^Enum%.(%w+)%.(%w+)$')
+        if Type then
+            local Success, Result = pcall(function()
+                return Enum[Type][Name]
+            end)
+            return Success and Result or nil
+        end
+
+        if Value == 'MB1' then
+            return Enum.UserInputType.MouseButton1
+        elseif Value == 'MB2' then
+            return Enum.UserInputType.MouseButton2
+        elseif Value == 'MB3' then
+            return Enum.UserInputType.MouseButton3
+        end
+
+        local Success, Result = pcall(function()
+            return Enum.KeyCode[Value]
+        end)
+        return Success and Result or nil
+    end
+
+    Library.KeyToChar = function(self, KeyCode, Shift)
+        local Name = KeyCode.Name:gsub('^Keypad', '')
+        local Char
+
+        if #Name == 1 and Name:match('%a') then
+            Char = Shift and Name:upper() or Name:lower()
+        elseif DigitNames[Name] then
+            Char = DigitNames[Name]
+            if Shift then
+                Char = ShiftMap[Char]
+            end
+        elseif SymbolKeys[Name] then
+            Char = SymbolKeys[Name]
+            if Shift then
+                Char = ShiftMap[Char] or Char
+            end
+        end
+
+        return Char
     end
 
     -- Drawing helpers
-    Library._clear = function(self)
-        for _, Object in ipairs(self.Objects) do pcall(function() Object:Remove() end) end
-        self.Objects = {}
-        self.Hits = {}
-    end
+    Library.Draw = function(self, Owner, Class, Props, Place, ColorFn, Z)
+        local Object = Drawing.new(Class)
+        Object.Visible = false
 
-    Library._point = function(self, x, y)
-        return self.Position + Vector2New(x, y)*self.Scale
-    end
-
-    Library._draw = function(self, Kind, Properties)
-        local Object = Drawing.new(Kind)
-        for Key, Value in pairs(Properties) do Object[Key] = Value end
-        Object.Visible = true
-        table.insert(self.Objects, Object)
-        return Object
-    end
-
-    Library._rect = function(self, x, y, w, h, Color)
-        if w <= 0 or h <= 0 then return end
-        self:_draw('Square', {Position = self:_point(x, y), Size = Vector2New(w, h)*self.Scale,
-            Color = Color, Filled = true, Thickness = 1, Transparency = 1})
-    end
-
-    Library._box = function(self, x, y, w, h, Fill)
-        self:_rect(x, y, w, h, self.Theme.border)
-        self:_rect(x+1, y+1, w-2, h-2, Fill)
-    end
-
-    Library._text = function(self, x, y, s, Color, Size, Center)
-        self:_draw('Text', {Position = self:_point(x, y), Text = tostring(s), Color = Color,
-            Size = (Size or 12)*self.Scale, Font = 2, Center = Center or false, Outline = false, Transparency = 1})
-    end
-
-    Library._hit = function(self, x, y, w, Hit, Callback)
-        local Position = self:_point(x, y)
-        table.insert(self.Hits, {p = Position, size = Vector2New(w, h)*self.Scale, fn = Callback})
-    end
-
-    Library._click = function(self, Position)
-        for Index = #self.Hits, 1, -1 do
-            local Hit = self.Hits[Index]
-            if Position.X>=Hit.p.X and Position.Y>=Hit.p.Y and Position.X<Hit.p.X+Hit.size.X and Position.Y<Hit.p.Y+Hit.size.Y then
-                Hit.fn(Position)
-                self.dirty = true
-                return
-            end
+        for Property, Value in Props do
+            Object[Property] = Value
         end
-        self.popup = nil
-        self.dirty = true
+
+        local Entry = {
+            D = Object,
+            Class = Class,
+            Place = Place,
+            Color = ColorFn,
+            On = true,
+            Owner = Owner,
+            Opacity = Props.Transparency or 1,
+        }
+
+        Object.ZIndex = (Owner.BaseZ or 20) + (Z or 0)
+
+        if ColorFn then
+            Object.Color = ColorFn()
+        end
+
+        TableInsert(Owner.Entries, Entry)
+        TableInsert(self.Entries, Entry)
+
+        return Entry
     end
 
-    Library.SetTitle = function(self, Title) self.Title = tostring(Title); self.dirty = true end
-
-    Library.SetTheme = function(self, theme)
-        for Key, Value in pairs(theme) do if self.Theme[Key] and typeof(Value)=='Color3' then self.Theme[Key] = Value end end
-        self.dirty = true
+    Library.DrawRect = function(self, Owner, Place, ColorFn, Z, Props)
+        Props = Props or {}
+        Props.Filled = true
+        return self:Draw(Owner, 'Square', Props, Place, ColorFn, Z)
     end
 
-    -- Tabs and sections
-    Library.Tab = function(self, Name, Options)
-        local Tab = {Name = Name, Sections = {}, Subtabs = {}, Library = self, Bottom = Options and Options.Bottom}
-        table.insert(self.Tabs, Tab)
-        if not self.Selected then self.Selected = Tab end
-        Tab.Section = function(self, Name, Side, Subtab)
-            local Section = {Name = Name, Side = Side or 'Left', Items = {}, Subtab = Subtab}
-            table.insert(self.Sections, Section)
-            local LibraryRef = self.Library
-            local Add = function(Kind, Label, Options)
-                Options = Options or {}
-                local Item = Copy(Options)
-                Item.kind = Kind; Item.label = Label
-                Item.flag = Options.Flag or (Name..'/'..Label)
-                Item.value = Options.Default
-                if Kind=='toggle' and Item.value==nil then Item.value = false end
-                if Kind=='slider' then
-                    Item.min = Options.Min or 0; Item.max = Options.Max or 100
-                    assert(Item.max>Item.min,'Slider Max must exceed Min')
-                    Item.value = Item.value or Item.min
-                    Item.step = Options.Step or 1
-                    assert(Item.step>0,'Slider Step must be positive')
+    Library.DrawText = function(self, Owner, Text, Place, ColorFn, Z, Props)
+        Props = Props or {}
+        Props.Text = Text
+        Props.Size = Props.Size or self.TextSize
+        Props.Font = self.Font
+        if Props.Outline == nil then
+            Props.Outline = true
+        end
+        Props.OutlineColor = FromRGB(0, 0, 0)
+        return self:Draw(Owner, 'Text', Props, Place, ColorFn, Z)
+    end
+
+    -- fading accent line (strongest in the middle), built from thin segments with eased opacity
+    Library.DrawGradientLine = function(self, Owner, Place, Z, Segments)
+        Segments = Segments or 96
+
+        for Index = 1, Segments do
+            local Offset = math.abs((Index - 0.5) / Segments - 0.5) * 2
+            local Opacity = MathMax(0.03, (math.cos(Offset * Offset * math.pi) + 1) / 2)
+
+            self:DrawRect(Owner, function(x, y, w, O)
+                local X, Y, W, H = Place(x, y, w, O)
+                if not X then
+                    return nil
                 end
-                if Kind=='dropdown' then
-                    Item.values = Options.Values or {}
-                    Item.value = Item.value or Item.values[1]
+
+                local Left = X + MathFloor((Index - 1) * W / Segments)
+                local Right = X + MathFloor(Index * W / Segments)
+                return Vector2New(Left, Y), Vector2New(MathMax(1, Right - Left), H)
+            end, Th('Accent'), Z, { Transparency = Opacity })
+        end
+    end
+
+    Library.AlphaOf = function(self, Owner)
+        local Alpha = Owner.Alpha or (Owner.Window and Owner.Window.Alpha) or 1
+        local Source = Owner.AlphaFrom or Owner.Container or (Owner.Parent and Owner.Parent.Container)
+
+        if Source and Source ~= Owner and Source.Alpha then
+            Alpha *= Source.Alpha
+        end
+
+        return Alpha
+    end
+
+    Library.Refresh = function(self, Owner)
+        local Alpha = self:AlphaOf(Owner)
+        local Shown = Owner.Shown
+        local X, Y, W = Owner.X or 0, Owner.Y or 0, Owner.Width or 0
+
+        for _, Entry in Owner.Entries do
+            local Object = Entry.D
+            local Visible = false
+            local Opacity = Entry.OpacityFn and Entry.OpacityFn() or Entry.Opacity
+
+            if Shown and Entry.On and Opacity > 0.02 then
+                if Entry.Place then
+                    local A, B = Entry.Place(X, Y, W, Owner, Entry)
+                    if A then
+                        Visible = true
+                        local Class = Entry.Class
+                        if Class == 'Line' then
+                            Object.From = A
+                            Object.To = B
+                        elseif Class == 'Square' or Class == 'Image' then
+                            Object.Position = A
+                            Object.Size = B
+                        else
+                            Object.Position = A
+                        end
+                    end
+                else
+                    Visible = true
                 end
-                if Kind~='button' then LibraryRef.Flags[Item.flag] = Item.value end
-                table.insert(Section.Items, Item); LibraryRef.dirty = true
-                return Item
-            end
-            Section.Toggle = function(self, Label, Options) return Add('toggle', Label, Options) end
-            Section.Slider = function(self, Label, Options) return Add('slider', Label, Options) end
-            Section.Dropdown = function(self, Label, Options) return Add('dropdown', Label, Options) end
-            Section.Button = function(self, Label, Callback) return Add('button', Label, {Callback = Callback}) end
-            return Section
-        end
-        Tab.Subtab = function(self, Name)
-            table.insert(self.Subtabs, Name)
-            self.ActiveSubtab = self.ActiveSubtab or Name
-            self.Library.dirty = true
-            return Name
-        end
-        self.dirty = true
-        return Tab
-    end
 
-    Library._set = function(self, Item, Value)
-        if Item.kind=='slider' then
-            Value = math.clamp(Item.min+math.floor((Value-Item.min)/Item.step+0.5)*Item.step, Item.min, Item.max)
-        end
-        Item.value = Value
-        self.Flags[Item.flag] = Value
-        if Item.Callback then task.spawn(Item.Callback, Value) end
-        self.dirty = true
-    end
-
-    Library.Set = function(self, Flag, Value)
-        for _, Theme in ipairs(self.Tabs) do
-            for _, s in ipairs(Theme.Sections) do
-                for _, i in ipairs(s.Items) do
-                    if i.flag==Flag and i.kind~='button' then self:_set(i, Value); return true end
+                if Visible then
+                    Object.Transparency = Opacity * Alpha
                 end
             end
+
+            Object.Visible = Visible
         end
+    end
+
+    Library.RefreshTree = function(self, Owner)
+        self:Refresh(Owner)
+
+        if Owner.Children then
+            for _, Child in Owner.Children do
+                if Child.Shown then
+                    self:RefreshTree(Child)
+                end
+            end
+        end
+    end
+
+    -- Animations
+    Library.Tween = function(self, Owner, Key, Target, Time, OnStep)
+        if Owner[Key] == nil then
+            Owner[Key] = Target
+        end
+
+        for Index = #self.Anims, 1, -1 do
+            local Anim = self.Anims[Index]
+            if Anim.Owner == Owner and Anim.Key == Key then
+                TableRemove(self.Anims, Index)
+            end
+        end
+
+        TableInsert(self.Anims, {
+            Owner = Owner,
+            Key = Key,
+            From = Owner[Key],
+            To = Target,
+            Start = os.clock(),
+            Time = Time or 0.15,
+            OnStep = OnStep,
+        })
+    end
+
+    Library:Connect(RunService.RenderStepped, function()
+        local Anims = Library.Anims
+        local Now = os.clock()
+
+        for Index = #Anims, 1, -1 do
+            local Anim = Anims[Index]
+            local Progress = MathClamp((Now - Anim.Start) / Anim.Time, 0, 1)
+            local Eased = 1 - (1 - Progress) ^ 3
+
+            Anim.Owner[Anim.Key] = Anim.From + (Anim.To - Anim.From) * Eased
+
+            if Anim.OnStep then
+                Anim.OnStep()
+            else
+                Library:Update(Anim.Owner)
+            end
+
+            if Progress >= 1 then
+                TableRemove(Anims, Index)
+            end
+        end
+    end)
+
+    Library.Recolor = function(self, Owner)
+        for _, Entry in Owner.Entries do
+            if Entry.Color then
+                Entry.D.Color = Entry.Color()
+            end
+        end
+    end
+
+    Library.Update = function(self, Owner)
+        self:Refresh(Owner)
+        self:Recolor(Owner)
+    end
+
+    Library.SetShown = function(self, Owner, Bool)
+        if Owner.Shown ~= Bool then
+            Owner.Shown = Bool
+            self:Refresh(Owner)
+        end
+
+        if not Bool and Owner.Children then
+            for _, Child in Owner.Children do
+                self:SetShown(Child, false)
+            end
+        end
+    end
+
+    Library.RemoveOwner = function(self, Owner)
+        for _, Entry in Owner.Entries do
+            pcall(function()
+                Entry.D:Remove()
+            end)
+        end
+
+        for Index = #self.Entries, 1, -1 do
+            if self.Entries[Index].Owner == Owner then
+                TableRemove(self.Entries, Index)
+            end
+        end
+
+        Owner.Entries = {}
+    end
+
+    Library.ChangeTheme = function(self, Theme, Color)
+        if Theme == 'Title Start' and Color ~= self.Theme['Title Start'] then
+            self.TitleStartCustom = true
+        end
+
+        self.Theme[Theme] = Color
+
+        if Theme == 'Accent' and not self.TitleStartCustom then
+            self.Theme['Title Start'] = Color
+        end
+
+        for _, Entry in self.Entries do
+            if Entry.Color then
+                Entry.D.Color = Entry.Color()
+            end
+        end
+    end
+
+    -- Hit system
+    Library.AddHit = function(self, Owner, Rect, Handlers)
+        local Hit = Handlers or {}
+        Hit.Owner = Owner
+        Hit.Rect = Rect
+        TableInsert(self.Hits, Hit)
+        return Hit
+    end
+
+    Library.TopHit = function(self, Pos, Filter)
+        local Best, BestZ
+
+        for _, Hit in self.Hits do
+            local Owner = Hit.Owner
+            local Window = Owner.Window
+
+            if
+                Owner.Shown
+                and (not Window or Window.Open ~= false)
+                and ((Filter and Hit[Filter]) or (not Filter and (Hit.Down or Hit.Enter or Hit.Move or Hit.Leave)))
+                and (not Hit.Active or Hit.Active())
+            then
+                local X, Y, W, H = Hit.Rect()
+                if X and Pos.X >= X and Pos.X <= X + W and Pos.Y >= Y and Pos.Y <= Y + H then
+                    local Z = (Owner.BaseZ or 20) + (Hit.Z or 0)
+                    if not BestZ or Z >= BestZ then
+                        Best, BestZ = Hit, Z
+                    end
+                end
+            end
+        end
+
+        return Best
+    end
+
+    Library.UpdateHover = function(self, Pos)
+        local Top = self:TopHit(Pos)
+
+        if Top ~= self.Hovered then
+            local Old = self.Hovered
+            self.Hovered = Top
+
+            if Old and Old.Leave then
+                Old.Leave()
+            end
+
+            if Top and Top.Enter then
+                Top.Enter()
+            end
+        end
+
+        if Top and Top.Move then
+            Top.Move(Pos)
+        end
+    end
+
+    Library.MakeDraggable = function(self, Owner, Rect, OnMove)
+        return self:AddHit(Owner, Rect, {
+            Z = 0,
+            Down = function(Pos)
+                local OffX, OffY = Pos.X - Owner.X, Pos.Y - Owner.Y
+
+                Library:CloseAllPopups()
+
+                Library.Dragging = {
+                    Move = function(NewPos)
+                        local View = Library:Viewport()
+                        Owner.X = MathClamp(NewPos.X - OffX, 0, MathMax(0, View.X - 40))
+                        Owner.Y = MathClamp(NewPos.Y - OffY, 0, MathMax(0, View.Y - 20))
+                        OnMove()
+                    end,
+                }
+            end,
+        })
+    end
+
+    -- Popups (stack, the top one closes when you click outside of it)
+    Library.OpenPopup = function(self, Popup)
+        if Popup.Open then
+            return
+        end
+
+        local Stack = self.Popups
+        while #Stack > 0 and Stack[#Stack] ~= Popup.Parent do
+            local Top = Stack[#Stack]
+            if Top.Open then
+                self:ClosePopup(Top)
+            else
+                TableRemove(Stack)
+            end
+        end
+
+        TableInsert(Stack, Popup)
+        Popup.Open = true
+        Popup.Shown = true
+        Popup.Alpha = 0
+
+        if Popup.OnOpen then
+            Popup:OnOpen()
+        end
+
+        self:Update(Popup)
+        self:Tween(Popup, 'Alpha', 1, 0.15, function()
+            Library:RefreshTree(Popup)
+        end)
+    end
+
+    Library.ClosePopup = function(self, Popup)
+        if not Popup.Open then
+            return
+        end
+
+        local Stack = self.Popups
+        local Index = TableFind(Stack, Popup)
+
+        if Index then
+            for I = #Stack, Index + 1, -1 do
+                if Stack[I] and Stack[I].Open then
+                    self:ClosePopup(Stack[I])
+                else
+                    TableRemove(Stack, I)
+                end
+            end
+            TableRemove(Stack, Index)
+        end
+
+        Popup.Open = false
+        self:SetShown(Popup, false)
+
+        if Popup.OnClose then
+            Popup:OnClose()
+        end
+    end
+
+    Library.CloseAllPopups = function(self)
+        local Stack = self.Popups
+        while #Stack > 0 do
+            local Top = Stack[#Stack]
+            if Top.Open then
+                self:ClosePopup(Top)
+            else
+                TableRemove(Stack)
+            end
+        end
+    end
+
+    Library.PopupContains = function(self, Popup, Pos)
+        if
+            Pos.X >= Popup.X
+            and Pos.X <= Popup.X + Popup.Width
+            and Pos.Y >= Popup.Y
+            and Pos.Y <= Popup.Y + Popup.Height
+        then
+            return true
+        end
+
+        if Popup.AnchorRect then
+            local X, Y, W, H = Popup.AnchorRect()
+            return Pos.X >= X and Pos.X <= X + W and Pos.Y >= Y and Pos.Y <= Y + H
+        end
+
         return false
     end
 
-    Library.Get = function(self, Flag) return self.Flags[Flag] end
+    Library.HandlePopupClick = function(self, Pos)
+        local Stack = self.Popups
+        while #Stack > 0 do
+            local Top = Stack[#Stack]
+            if Top.Open and self:PopupContains(Top, Pos) then
+                break
+            end
 
-    -- Configs and themes
-    Library.SaveConfig = function(self, Slot)
-        local values = {}
-        for Key, Value in pairs(self.Flags) do
-            if type(Value)=='boolean' or type(Value)=='number' or type(Value)=='string' then values[Key] = Value end
-        end
-        local a = self.Theme.accent
-        self.Configs[Slot] = {flags = values, accent = {a.R, a.G, a.B}}
-        if writefile then
-            local ok, err = pcall(function() writefile(self.ConfigFile, HttpService:JSONEncode(self.Configs)) end)
-            if not ok then warn('Config write failed: '..tostring(err)) end
+            if Top.Open then
+                self:ClosePopup(Top)
+            else
+                TableRemove(Stack)
+            end
         end
     end
 
-    Library.LoadConfig = function(self, Slot)
-        local Config = self.Configs[Slot]
-        if not Config then return false end
-        for Key, Value in pairs(Config.flags or {}) do self:Set(Key, Value) end
-        if Config.accent and #Config.accent==3 then self:SetTheme({accent = Color3.new(table.unpack(Config.accent))}) end
+    -- Text input
+    Library.StartTyping = function(self, Typing)
+        if self.Typing then
+            self:StopTyping(true)
+        end
+
+        Typing.Buffer = Typing.Initial or ''
+        Typing.Blink = true
+        self.Typing = Typing
+        Typing.Update()
+    end
+
+    Library.StopTyping = function(self, Commit)
+        local Typing = self.Typing
+        if not Typing then
+            return
+        end
+
+        self.Typing = nil
+
+        if Commit and Typing.Done then
+            Typing.Done(Typing.Buffer)
+        end
+
+        Typing.Update()
+    end
+
+    Library.TypingKey = function(self, Input)
+        local Typing = self.Typing
+        local Code = Input.KeyCode
+
+        if Code == Enum.KeyCode.Return or Code == Enum.KeyCode.KeypadEnter then
+            self:StopTyping(true)
+            return
+        end
+
+        if Code == Enum.KeyCode.Escape then
+            self:StopTyping(false)
+            return
+        end
+
+        if Code == Enum.KeyCode.Backspace then
+            Typing.Buffer = Typing.Buffer:sub(1, -2)
+            Typing.Blink = true
+            Typing.Update()
+
+            self:Thread(function()
+                task.wait(0.4)
+                while self.Typing == Typing and UserInputService:IsKeyDown(Enum.KeyCode.Backspace) do
+                    Typing.Buffer = Typing.Buffer:sub(1, -2)
+                    Typing.Update()
+                    task.wait(0.035)
+                end
+            end)
+            return
+        end
+
+        local Shift = UserInputService:IsKeyDown(Enum.KeyCode.LeftShift)
+            or UserInputService:IsKeyDown(Enum.KeyCode.RightShift)
+        local Ctrl = UserInputService:IsKeyDown(Enum.KeyCode.LeftControl)
+            or UserInputService:IsKeyDown(Enum.KeyCode.RightControl)
+
+        if Ctrl and Code == Enum.KeyCode.V and getclipboard then
+            local Success, Clip = pcall(getclipboard)
+            if Success and type(Clip) == 'string' then
+                Typing.Buffer = (Typing.Buffer .. (Clip:gsub('[\r\n]', ''))):sub(1, Typing.Max or 64)
+            end
+        else
+            local Char = self:KeyToChar(Code, Shift)
+            if Char and #Typing.Buffer < (Typing.Max or 64) then
+                Typing.Buffer ..= Char
+            end
+        end
+
+        Typing.Blink = true
+        Typing.Update()
+    end
+
+    Library:Thread(function()
+        while true do
+            task.wait(0.5)
+            local Typing = Library.Typing
+            if Typing then
+                Typing.Blink = not Typing.Blink
+                Typing.Update()
+            end
+        end
+    end)
+
+    -- Input
+    Library.OnClick = function(self)
+        local Pos = UserInputService:GetMouseLocation()
+        local Top = self:TopHit(Pos)
+
+        if self.Typing and not (Top and Top.Owner == self.Typing.Owner) then
+            self:StopTyping(true)
+        end
+
+        self:HandlePopupClick(Pos)
+
+        Top = self:TopHit(Pos)
+        if Top and Top.Down then
+            Top.Down(Pos)
+        end
+    end
+
+    Library.OnRightClick = function(self)
+        local Pos = UserInputService:GetMouseLocation()
+        self:HandlePopupClick(Pos)
+
+        local Top = self:TopHit(Pos, 'Right')
+        if Top then
+            Top.Right(Pos)
+        end
+    end
+
+    Library:Connect(UserInputService.InputBegan, function(Input)
+        local Type = Input.UserInputType
+
+        if Type == Enum.UserInputType.Keyboard then
+            if Library.Typing then
+                Library:TypingKey(Input)
+                return
+            end
+
+            if Library.Binding then
+                Library.Binding:Bind(Input)
+                return
+            end
+
+            if Input.KeyCode == Library.MenuKeybind then
+                for _, Window in Library.Windows do
+                    Window:SetOpen(not Window.Open)
+                end
+                return
+            end
+
+            for _, Keybind in Library.Keybinds do
+                Keybind:Check(Input, true)
+            end
+        elseif
+            Type == Enum.UserInputType.MouseButton1
+            or Type == Enum.UserInputType.MouseButton2
+            or Type == Enum.UserInputType.MouseButton3
+        then
+            if Library.Binding then
+                Library.Binding:Bind(Input)
+                return
+            end
+
+            if Type == Enum.UserInputType.MouseButton1 then
+                Library:OnClick()
+            elseif Type == Enum.UserInputType.MouseButton2 then
+                Library:OnRightClick()
+            end
+
+            if not Library.Typing then
+                for _, Keybind in Library.Keybinds do
+                    Keybind:Check(Input, true)
+                end
+            end
+        end
+    end)
+
+    Library:Connect(UserInputService.InputEnded, function(Input)
+        if Input.UserInputType == Enum.UserInputType.MouseButton1 then
+            local Dragging = Library.Dragging
+            Library.Dragging = nil
+
+            if Dragging and Dragging.Up then
+                Dragging.Up()
+            end
+        end
+
+        for _, Keybind in Library.Keybinds do
+            Keybind:Check(Input, false)
+        end
+    end)
+
+    Library:Connect(UserInputService.InputChanged, function(Input)
+        local Type = Input.UserInputType
+
+        if Type == Enum.UserInputType.MouseMovement then
+            local Pos = UserInputService:GetMouseLocation()
+            if Library.Dragging then
+                Library.Dragging.Move(Pos)
+            else
+                Library:UpdateHover(Pos)
+            end
+        elseif Type == Enum.UserInputType.MouseWheel then
+            local Top = Library:TopHit(UserInputService:GetMouseLocation(), 'Wheel')
+            if Top then
+                Top.Wheel(Input.Position.Z)
+            end
+        end
+    end)
+
+    -- Configs
+    Library.GetConfig = function(self)
+        local Config = {}
+
+        for Flag, Value in self.Flags do
+            if Flag:sub(1, 2) ~= '__' then
+                if type(Value) == 'table' and Value.HexValue then
+                    Config[Flag] = { Color = '#' .. Value.HexValue, Alpha = Value.Alpha }
+                elseif type(Value) == 'table' and Value.Mode then
+                    Config[Flag] = {
+                        Key = Value.Key and tostring(Value.Key) or 'None',
+                        Mode = Value.Mode,
+                        Hide = Value.Hide,
+                    }
+                else
+                    Config[Flag] = Value
+                end
+            end
+        end
+
+        return HttpService:JSONEncode(Config)
+    end
+
+    Library.LoadConfig = function(self, Config)
+        local Success, Decoded = pcall(function()
+            return HttpService:JSONDecode(Config)
+        end)
+
+        if not Success then
+            self:Notification('Failed to read config', 5, FromRGB(255, 0, 0))
+            return false
+        end
+
+        for Flag, Value in Decoded do
+            local SetFunction = self.SetFlags[Flag]
+
+            if SetFunction then
+                self:SafeCall(function()
+                    if type(Value) == 'table' and Value.Color then
+                        SetFunction(Value.Color, Value.Alpha)
+                    else
+                        SetFunction(Value)
+                    end
+                end)
+            end
+        end
+
         return true
     end
 
-    Library.RefreshConfigs = function(self)
-        if readfile and isfile then
-            local ok, data = pcall(function()
-                if isfile(self.ConfigFile) then return HttpService:JSONDecode(readfile(self.ConfigFile)) end
-            end)
-            if ok and type(data)=='table' then self.Configs = data end
-        end
+    Library.ConfigPath = function(self, Name)
+        return self.Folders.Configs .. '/' .. Name .. '.json'
     end
-    -- Adds appearance and config controls to any existing tab.
 
-    Library.Settings = function(self, Tab)
-        assert(Tab and Tab.Library==self,'Pass a tab created by this library')
-        self:RefreshConfigs()
-        local Appearance = Tab:Section('themes','Left')
-        local Names = {'Violet','Ocean','Mint','Rose','Amber'}
-        local Red, Green, Blue
-        Appearance:Dropdown('preset', {Values = Names, Default = 'Violet', Flag = 'settings/theme',
-            Callback = function(Value)
-                local c = Presets[Value]
-                if c then
-                    self:SetTheme({accent = c})
-                    for _, entry in ipairs({{Red, c.R}, {Green, c.G}, {Blue, c.B}}) do
-                        if entry[1] then
-                            entry[1].value = math.floor(entry[2]*255+0.5)
-                            self.Flags[entry[1].flag] = entry[1].value
-                        end
+    Library.ListConfigs = function(self)
+        local List = {}
+
+        if CanFile then
+            local Success, Files = pcall(listfiles, self.Folders.Configs)
+            if Success then
+                for _, Path in Files do
+                    local Name = Path:match('([^/\\]+)%.json$')
+                    if Name then
+                        TableInsert(List, Name)
                     end
                 end
-            end})
-        local r, g, b = self.Theme.accent.R*255, self.Theme.accent.G*255, self.Theme.accent.B*255
-        local function apply() self:SetTheme({accent = FromRGB(r, g, b)}) end
-        local function ApplySliders()
-            self:SetTheme({accent = FromRGB(Red.value, Green.value, Blue.value)})
+            end
         end
-        Red = Appearance:Slider('red', {Min = 0, Max = 255, Default = math.floor(r), Flag = 'settings/red', Callback = ApplySliders})
-        Green = Appearance:Slider('green', {Min = 0, Max = 255, Default = math.floor(g), Flag = 'settings/green', Callback = ApplySliders})
-        Blue = Appearance:Slider('blue', {Min = 0, Max = 255, Default = math.floor(b), Flag = 'settings/blue', Callback = ApplySliders})
-        local Configs = Tab:Section('configs','Right')
-        local Slot = '1'
-        Configs:Dropdown('slot', {Values = {'1','2','3','4','5'}, Default = '1',
-            Flag = 'settings/slot', Callback = function(Value) Slot = Value end})
-        Configs:Button('save', function() self:SaveConfig(Slot) end)
-        Configs:Button('load', function() self:LoadConfig(Slot) end)
-        return Tab
+
+        return List
     end
 
-    -- Layout and rendering
-    Library._render = function(self)
-        self.dirty = false
-        self:_clear()
-        if not self.Visible or not self.alive then return end
-        local Theme = self.Theme
-        self:_box(0, 0, 440, 384, Theme.background)
-        self:_rect(1, 1, 438, 2, Theme.accent)
-        self:_box(4, 5, 432, 19, Theme.panel)
-        local TitleText = self.Title
-        local Suffix = self.Title:sub(-7)=='scripts' and 'scripts' or ''
-        if Suffix~='' then TitleText = self.Title:sub(1, -8) end
-        local Title = self:_draw('Text', {Position = self:_point(8, 6), Text = TitleText, Color = Theme.text,
-            Size = 12*self.Scale, Font = 2, Center = false, Outline = false, Transparency = 1})
-        if Suffix~='' then
-            self:_draw('Text', {Position = Title.Position+Vector2New(Title.TextBounds.X, 0), Text = Suffix,
-                Color = Theme.accent, Size = 12*self.Scale, Font = 2, Center = false, Outline = false, Transparency = 1})
+    Library.RefreshConfigLists = function(self)
+        local List = self:ListConfigs()
+        for _, Listbox in self.ConfigLists do
+            Listbox:Refresh(List)
         end
-        self:_text(432, 6,'', Theme.text, 11)
-        -- Right aligned build label using Drawing text bounds.
-        local Label = 'build : '..self.Build
-        local Object = self:_draw('Text', {Position = self:_point(0, 7), Text = Label, Color = Theme.accent,
-            Size = 11*self.Scale, Font = 2, Center = false, Outline = false, Transparency = 1})
-        Object.Position = self:_point(431, 7)-Vector2New(Object.TextBounds.X, 0)
-        self:_hit(0, 0, 440, 24, function(Position) self.drag = {kind = 'window', offset = Position-self.Position} end)
-        self:_box(5, 28, 105, 350, Theme.panel)
-        self:_box(114, 28, 321, 350, Theme.panel)
-        local topIndex, bottomIndex = 0, 0
-        local bottomCount = 0
-        for _, Tab in ipairs(self.Tabs) do if Tab.Bottom then bottomCount = bottomCount+1 end end
-        for _, Tab in ipairs(self.Tabs) do
-            local y
-            if Tab.Bottom then
-                y = 374-bottomCount*27+bottomIndex*27
-                bottomIndex = bottomIndex+1
+    end
+
+    Library.SetCurrentConfig = function(self, Name)
+        self.CurrentConfig = Name
+        for _, Window in self.Windows do
+            Library:Update(Window)
+        end
+    end
+
+    Library.SaveConfig = function(self, Name)
+        if not CanFile or not Name or Name == '' then
+            return
+        end
+
+        writefile(self:ConfigPath(Name), self:GetConfig())
+        self:SetCurrentConfig(Name)
+        self:RefreshConfigLists()
+        self:Notification('Saved config ' .. Name .. '.json', 4, FromRGB(0, 255, 0))
+    end
+
+    Library.LoadConfigFile = function(self, Name)
+        if not CanFile or not Name then
+            return
+        end
+
+        if isfile(self:ConfigPath(Name)) then
+            if self:LoadConfig(readfile(self:ConfigPath(Name))) then
+                self:SetCurrentConfig(Name)
+                self:Notification('Loaded config ' .. Name .. '.json', 4, FromRGB(0, 255, 0))
+            end
+        end
+    end
+
+    Library.GetAutoload = function(self)
+        local Path = self.Folders.Directory .. '/autoload.txt'
+
+        if CanFile and isfile(Path) then
+            local Name = (readfile(Path):gsub('%s+$', ''):gsub('^%s+', ''))
+            if Name ~= '' then
+                return Name
+            end
+        end
+
+        return nil
+    end
+
+    Library.SetAutoload = function(self, Name)
+        if not CanFile then
+            return
+        end
+
+        writefile(self.Folders.Directory .. '/autoload.txt', Name or '')
+
+        if Name then
+            self:Notification('Autoload set to ' .. Name, 3, FromRGB(0, 255, 0))
+        else
+            self:Notification('Autoload cleared', 3)
+        end
+    end
+
+    Library.RunAutoload = function(self)
+        local Name = self:GetAutoload()
+
+        if Name and CanFile and isfile(self:ConfigPath(Name)) then
+            self:LoadConfigFile(Name)
+        end
+    end
+
+    Library.DeleteConfig = function(self, Name)
+        if not CanFile or not Name then
+            return
+        end
+
+        if isfile(self:ConfigPath(Name)) then
+            delfile(self:ConfigPath(Name))
+            if self.CurrentConfig == Name then
+                self:SetCurrentConfig('none')
+            end
+            self:RefreshConfigLists()
+            self:Notification('Deleted config ' .. Name .. '.json', 4, FromRGB(0, 255, 0))
+        end
+    end
+
+    -- Layout engine
+    Library.QueueLayout = function(self, Window)
+        if not Window or Window.LayoutQueued or self.Unloaded then
+            return
+        end
+
+        Window.LayoutQueued = true
+        task.defer(function()
+            Window.LayoutQueued = false
+            if not Library.Unloaded then
+                Library:LayoutWindow(Window)
+            end
+        end)
+    end
+
+    Library.ItemsHeight = function(self, Items)
+        local Total, Count = 0, 0
+        for _, Item in Items do
+            if Item.Visible then
+                Total += Item.Height
+                Count += 1
+            end
+        end
+        return Total + MathMax(0, Count - 1) * 4
+    end
+
+    Library.LayoutItems = function(self, Items, X, Y, W, ClipTop, ClipBottom)
+        local List = {}
+        for _, Item in Items do
+            if Item.Visible then
+                TableInsert(List, Item)
             else
-                y = 34+topIndex*27
-                topIndex = topIndex+1
-            end
-            if y+24<=375 then
-                self:_rect(20, y, 76, 23, self.Selected==Tab and Theme.control or Theme.panel)
-                self:_text(58, y+4, Tab.Name, self.Selected==Tab and Theme.accent or Theme.text, 11, true)
-                self:_hit(12, y, 92, 24, function() self.Selected = Tab; self.popup = nil end)
+                self:SetShown(Item, false)
             end
         end
-        local Tab = self.Selected
-        if not Tab then return end
-        if #Tab.Subtabs>0 then
-            local w = 304/#Tab.Subtabs
-            self:_box(120, 34, 306, 23, Theme.background)
-            for Index, Name in ipairs(Tab.Subtabs) do
-                local x = 121+(Index-1)*w
-                if Name==Tab.ActiveSubtab then self:_rect(x, 35, w-1, 20, Theme.control) end
-                self:_text(x+w/2, 39, Name, Name==Tab.ActiveSubtab and Theme.accent or Theme.text, 11, true)
-                self:_hit(x, 34, w, 23, function() Tab.ActiveSubtab = Name; self.popup = nil end)
-            end
-        end
-        local Positions = {Left = 71, Right = 71}
-        local DrawPopup = nil
-        for _, Section in ipairs(Tab.Sections) do
-            if not Section.Subtab or Section.Subtab==Tab.ActiveSubtab then
-                local Side = Section.Side=='Right' and 'Right' or 'Left'
-                local x = Side=='Left' and 124 or 274
-                local y = Positions[Side]
-                self:_rect(x, y+4, 145, 1, Theme.accent)
-                self:_rect(x+4, y, math.min(100, #Section.Name*6+8), 10, Theme.panel)
-                self:_text(x+6, y-3, Section.Name, Theme.text, 12)
-                y = y+15
-                for _, Item in ipairs(Section.Items) do
-                    local i = Item
-                    if y+14>373 then break end
-                    if i.kind=='toggle' then
-                        self:_box(x+7, y+1, 8, 8, i.value and Theme.accent or Theme.control)
-                        self:_text(x+20, y-3, i.label, i.value and Theme.text or Theme.muted, 11)
-                        self:_hit(x+4, y-3, 138, 14, function() self:_set(i, not i.value) end)
-                        y = y+14
-                    elseif i.kind=='slider' then
-                        self:_text(x+7, y-3, i.label, Theme.text, 11)
-                        local BarX, BarY, BarWidth = x+8, y+11, 129
-                        self:_box(BarX, BarY, BarWidth, 11, Theme.control)
-                        local Fill = (BarWidth-4)*math.clamp((i.value-i.min)/(i.max-i.min), 0, 1)
-                        local Shade = Theme.accent:Lerp(Theme.control, 0.42)
-                        for Part = 0, 11 do
-                            local Start = Fill*Part/12
-                            local Finish = Fill*(Part+1)/12
-                            self:_rect(BarX+2+Start, BarY+2, Finish-Start+0.1, 7, Shade:Lerp(Theme.accent, Part/11))
-                        end
-                        local Display = tostring(i.value)
-                        if i.Suffix then Display = Display..i.Suffix end
-                        self:_text(BarX+BarWidth/2, BarY-2, Display, Theme.text, 10, true)
-                        self:_hit(BarX, BarY-2, BarWidth, 15, function(Position)
-                            local PointerX = self:_point(BarX+2, BarY).X
-                            local Width = (BarWidth-4)*self.Scale
-                            self.drag = {kind = 'slider', item = i, x = PointerX, w = Width}
-                            self:_set(i, i.min+math.clamp((Position.X-PointerX)/Width, 0, 1)*(i.max-i.min))
-                        end)
-                        y = y+29
-                    elseif i.kind=='dropdown' then
-                        self:_text(x+7, y-3, i.label, Theme.muted, 11)
-                        local BarX, BarY = x+7, y+10
-                        self:_box(BarX, BarY, 132, 15, Theme.control)
-                        self:_text(BarX+4, BarY-1, i.value or '', Theme.text, 11)
-                        self:_text(BarX+120, BarY-1,'+', Theme.muted, 11)
-                        self:_hit(BarX, BarY, 132, 15, function() self.popup = self.popup~=i and i or nil end)
-                        if self.popup==i then
-                            DrawPopup = function()
-                                local PopupY = math.min(BarY+15, 372-#i.values*15)
-                                for Index, Value in ipairs(i.values) do
-                                    local RowY = PopupY+(Index-1)*15
-                                    self:_box(BarX, RowY, 132, 15, Theme.control)
-                                    self:_text(BarX+4, RowY-1, Value, Theme.text, 11)
-                                    self:_hit(BarX, RowY, 132, 15, function() self:_set(i, Value); self.popup = nil end)
-                                end
-                            end
-                        end
-                        y = y+29
-                    elseif i.kind=='button' then
-                        self:_box(x+7, y, 132, 17, Theme.control)
-                        self:_text(x+73, y-1, i.label, Theme.text, 11, true)
-                        self:_hit(x+7, y, 132, 17, function() if i.Callback then task.spawn(i.Callback) end end)
-                        y = y+21
-                    end
+
+        local Cursor = Y
+        for Index, Item in List do
+            local Indent = Item.Indent and 14 or 0
+            Item.X, Item.Y, Item.Width = X + Indent, Cursor, W - Indent
+
+            local Next = List[Index + 1]
+            Item.TreeContinue = Next ~= nil and Next.Indent == true
+
+            if Cursor >= ClipTop and Cursor + Item.Height <= ClipBottom then
+                Item.Shown = true
+                self:Refresh(Item)
+                if Item.PostLayout then
+                    Item:PostLayout()
                 end
-                Positions[Side] = y+9
+            else
+                self:SetShown(Item, false)
             end
+
+            Cursor += Item.Height + 4
         end
-        if DrawPopup then DrawPopup() end
     end
 
-    Library.Destroy = function(self)
-        self.alive = false
-        for _, c in ipairs(self.Connections) do c:Disconnect() end
-        self:_clear()
+    Library.LayoutWidgets = function(self, Parent)
+        local Right = Parent.X + Parent.Width
+        local Order = {}
+
+        for _, Widget in Parent.Widgets do
+            if Widget.Kind ~= 'Gear' then
+                TableInsert(Order, Widget)
+            end
+        end
+        for _, Widget in Parent.Widgets do
+            if Widget.Kind == 'Gear' then
+                TableInsert(Order, Widget)
+            end
+        end
+
+        for _, Widget in Order do
+            if Widget.GetWidth then
+                Widget.Width = Widget.GetWidth()
+            end
+
+            Right -= Widget.Width
+            Widget.X = Right
+            Widget.Y = Parent.Y + MathFloor((Parent.Height - Widget.Height) / 2)
+            Widget.Shown = Parent.Shown
+            self:Refresh(Widget)
+            Right -= 4
+        end
     end
+
+    Library.NewElement = function(self, Container, Class, Height, Data)
+        local Element = {
+            Window = Container.Window,
+            Page = Container.Page,
+            Section = Container,
+            Container = Container,
+            Entries = {},
+            Widgets = {},
+            BaseZ = (Container.BaseZ or 20) + (Container.IsPopup and 10 or 0),
+            X = 0,
+            Y = 0,
+            Width = 0,
+            Height = Height,
+            Shown = false,
+            Visible = true,
+            Hover = false,
+            Indent = Data and (Data.Indent or Data.indent) or false,
+            TreeContinue = false,
+            Class = Class,
+        }
+
+        Element.Children = Element.Widgets
+        Element.PostLayout = function(El)
+            Library:LayoutWidgets(El)
+        end
+
+        -- tree connector for indented (dependent) elements
+        if Element.Indent then
+            local Mid = Class == 'Toggle' and 5 or 6
+
+            self:DrawRect(Element, function(x, y)
+                local Bottom = Element.TreeContinue and (Element.Height + 4) or Mid
+                return Vector2New(x - 10, y - 5), Vector2New(1, Bottom + 5)
+            end, Th('Outline'), 0)
+
+            self:DrawRect(Element, function(x, y)
+                return Vector2New(x - 10, y + Mid), Vector2New(8, 1)
+            end, Th('Outline'), 0)
+        end
+
+        TableInsert(Container.Items, Element)
+        self:QueueLayout(Container.Window)
+
+        return Element
+    end
+
+    Library.NewWidget = function(self, Parent, Kind, Width, Height)
+        local Widget = {
+            Window = Parent.Window,
+            Parent = Parent,
+            Kind = Kind,
+            Entries = {},
+            BaseZ = Parent.BaseZ,
+            Width = Width,
+            Height = Height,
+            X = 0,
+            Y = 0,
+            Shown = false,
+        }
+
+        TableInsert(Parent.Widgets, Widget)
+        self:QueueLayout(Parent.Window)
+
+        return Widget
+    end
+
+    -- Groupboxes
+    Library.BuildBox = function(self, Box, Title)
+        local TitleVisible = function(y)
+            return y >= Box.ClipTop and y + 14 <= Box.ClipBottom
+        end
+
+        self:DrawText(Box, Title, function(x, y)
+            if not TitleVisible(y) then
+                return nil
+            end
+            return Vector2New(x + 8, y - 1)
+        end, Th('Text'), 2)
+
+        self:DrawRect(Box, function(x, y, w)
+            if not TitleVisible(y) then
+                return nil
+            end
+            return Vector2New(x, y + 14), Vector2New(w, 1)
+        end, Th('Outline'), 1)
+
+        self:DrawRect(Box, function(x, y, w)
+            local By = y + Box.Height - 1
+            if By < Box.ClipTop or By > Box.ClipBottom then
+                return nil
+            end
+            return Vector2New(x, By), Vector2New(w, 1)
+        end, Th('Outline'), 1)
+
+        for Side = 0, 1 do
+            self:DrawRect(Box, function(x, y, w)
+                local T = MathMax(y + 14, Box.ClipTop)
+                local B = MathMin(y + Box.Height, Box.ClipBottom)
+                if B - T < 1 then
+                    return nil
+                end
+                return Vector2New(Side == 0 and x or x + w - 1, T), Vector2New(1, B - T)
+            end, Th('Outline'), 1)
+        end
+    end
+
+    Library.NewBox = function(self, Holder, Side)
+        local Column = Holder.ColumnsData[Side] or Holder.ColumnsData[1]
+
+        local Box = {
+            Window = Holder.Window,
+            Page = Holder,
+            Holder = Holder,
+            Column = Column,
+            Side = Side,
+            Items = {},
+            Entries = {},
+            BaseZ = 20,
+            Shown = false,
+            X = 0,
+            Y = 0,
+            Width = 0,
+            Height = 26,
+            ClipTop = -MathHuge,
+            ClipBottom = MathHuge,
+            Class = 'Box',
+        }
+
+        Box.Children = Box.Items
+        TableInsert(Column.Boxes, Box)
+        self:QueueLayout(Holder.Window)
+
+        return Box
+    end
+
+    Library.LayoutBox = function(self, Box, X, Y, W, ClipTop, ClipBottom)
+        Box.X, Box.Y, Box.Width = X, Y, W
+        Box.ClipTop, Box.ClipBottom = ClipTop, ClipBottom
+
+        if Y + Box.Height < ClipTop or Y > ClipBottom then
+            self:SetShown(Box, false)
+            return
+        end
+
+        Box.Shown = true
+        self:Refresh(Box)
+        self:LayoutItems(Box.Items, X + 8, Y + 19, W - 16, ClipTop, ClipBottom)
+    end
+
+    Library.CreateColumns = function(self, Holder, Count)
+        for Index = 1, Count do
+            local Column = {
+                Holder = Holder,
+                Window = Holder.Window,
+                Boxes = {},
+                Scroll = 0,
+                MaxScroll = 0,
+                Entries = {},
+                BaseZ = 20,
+                Shown = false,
+                X = 0,
+                Y = 0,
+                Width = 0,
+                Height = 0,
+                Class = 'Column',
+            }
+
+            Column.Children = Column.Boxes
+
+            self:AddHit(Column, function()
+                return Column.X, Column.Y, Column.Width, Column.Height
+            end, {
+                Z = 0,
+                Wheel = function(Delta)
+                    Library:CloseAllPopups()
+                    Column.Scroll = MathClamp(Column.Scroll - Delta * 24, 0, Column.MaxScroll)
+                    Library:LayoutHolder(Holder)
+                end,
+            })
+
+            Holder.ColumnsData[Index] = Column
+        end
+    end
+
+    Library.LayoutHolder = function(self, Holder)
+        local Window = Holder.Window
+        local Page = Holder.ParentPage or Holder
+
+        local Cx = Window.X + 118
+        local Cy = Window.Y + 34 + (Page.HasSubtabs and 28 or 0)
+        local Cw = Window.Width - 136
+        local Ch = Window.Y + Window.Height - 18 - Cy
+
+        local Count = #Holder.ColumnsData
+        local Gap = 6
+        local ColW = MathFloor((Cw - Gap * (Count - 1)) / Count)
+
+        for Index, Column in Holder.ColumnsData do
+            Column.X = Cx + (Index - 1) * (ColW + Gap)
+            Column.Y = Cy
+            Column.Width = ColW
+            Column.Height = Ch
+            Column.Shown = true
+
+            local Total = 0
+            for _, Box in Column.Boxes do
+                Box.Height = 26 + self:ItemsHeight(Box.Items)
+                Total += Box.Height + 10
+            end
+
+            Column.MaxScroll = MathMax(0, Total - 10 - Ch)
+            Column.Scroll = MathClamp(Column.Scroll, 0, Column.MaxScroll)
+
+            local Y = Cy - Column.Scroll
+            for _, Box in Column.Boxes do
+                self:LayoutBox(Box, Column.X, Y, ColW, Cy, Cy + Ch)
+                Y += Box.Height + 10
+            end
+        end
+    end
+
+    Library.HideHolder = function(self, Holder)
+        for _, Column in Holder.ColumnsData do
+            self:SetShown(Column, false)
+        end
+    end
+
+    local PlaceTab = function(Tab, X, Y, W, H, Visible)
+        Tab.X, Tab.Y, Tab.Width, Tab.Height = X, Y, W, H
+        Tab.Shown = Visible
+        Library:Refresh(Tab)
+    end
+
+    Library.LayoutWindow = function(self, Window)
+        local Visible = Window.Open or Window.Alpha > 0.001
+        Window.Shown = Visible
+        self:Refresh(Window)
+
+        -- sidebar tabs: normal ones from the top, `Bottom = true` ones from the bottom
+        local Top, Bottom = {}, {}
+        for _, Page in Window.Pages do
+            TableInsert(Page.Bottom and Bottom or Top, Page)
+        end
+
+        local Y = Window.Y + 35
+        for _, Page in Top do
+            PlaceTab(Page, Window.X + 16, Y, 80, 22, Visible)
+            Y += 25
+        end
+
+        Y = Window.Y + Window.Height - 36
+        for Index = #Bottom, 1, -1 do
+            PlaceTab(Bottom[Index], Window.X + 16, Y, 80, 22, Visible)
+            Y -= 25
+        end
+
+        -- top tabs of the active page
+        for _, Page in Window.Pages do
+            local Count = #Page.SubPages
+
+            if Page.HasSubtabs and Page.Active and Count > 0 then
+                local BarX, BarW = Window.X + 118, Window.Width - 136
+                local TabW = (BarW - (Count - 1) * 2) / Count
+
+                for Index, Sub in Page.SubPages do
+                    local Left = BarX + MathFloor((Index - 1) * (TabW + 2))
+                    local Right = BarX + MathFloor((Index - 1) * (TabW + 2) + TabW)
+                    PlaceTab(Sub, Left, Window.Y + 34, Right - Left, 20, Visible)
+                end
+            else
+                for _, Sub in Page.SubPages do
+                    self:SetShown(Sub, false)
+                end
+            end
+        end
+
+        for _, Page in Window.Pages do
+            local Holders = Page.HasSubtabs and Page.SubPages or { Page }
+
+            for _, Holder in Holders do
+                local Active
+                if Holder.ParentPage then
+                    Active = Page.Active and Page.ActiveSub == Holder
+                else
+                    Active = Page.Active
+                end
+
+                if Visible and Active then
+                    Holder.LaidOut = true
+                    self:LayoutHolder(Holder)
+                elseif Holder.LaidOut then
+                    Holder.LaidOut = false
+                    self:HideHolder(Holder)
+                end
+            end
+        end
+    end
+
+    -- shared tab visuals (sidebar tabs and top tabs)
+    local DrawTab = function(Tab, Label, Rest, Selected)
+        Library:DrawRect(Tab, function(x, y, w)
+            return Vector2New(x, y), Vector2New(w, Tab.Height)
+        end, Th('Border'), 0)
+
+        Library:DrawRect(Tab, function(x, y, w)
+            return Vector2New(x + 1, y + 1), Vector2New(w - 2, Tab.Height - 2)
+        end, function()
+            local Base = Rest():Lerp(Selected(), Tab.Glow or 0)
+            return Base:Lerp(Library.Theme['Hovered Element'], (Tab.HoverAnim or 0) * 0.5 * (1 - (Tab.Glow or 0)))
+        end, 1)
+
+        Library:DrawRect(Tab, function(x, y, w)
+            return Vector2New(x + 1, y + 1), Vector2New(w - 2, 1)
+        end, function()
+            return Library.Theme.Outline
+        end, 2)
+
+        Library:DrawText(Tab, Label, function(x, y, w)
+            return Vector2New(x + w / 2, y + MathFloor((Tab.Height - 14) / 2))
+        end, function()
+            return Library.Theme.Text:Lerp(Library.Theme.Accent, Tab.Glow or 0)
+        end, 3, { Center = true })
+
+        Library:AddHit(Tab, function()
+            return Tab.X, Tab.Y, Tab.Width, Tab.Height
+        end, {
+            Z = 0,
+            Down = function()
+                Tab:Activate()
+            end,
+            Enter = function()
+                Library:Tween(Tab, 'HoverAnim', 1, 0.12)
+            end,
+            Leave = function()
+                Library:Tween(Tab, 'HoverAnim', 0, 0.12)
+            end,
+        })
+    end
+
+    -- Window
+    Library.Window = function(self, Data)
+        Data = Data or {}
+
+        local Size = Data.Size or Data.size or Vector2New(440, 384)
+        if typeof(Size) == 'UDim2' then
+            Size = Vector2New(Size.X.Offset, Size.Y.Offset)
+        end
+
+        local View = Library:Viewport()
+
+        local Window = {
+            Name = Data.Name or Data.name or 'spectral',
+            Suffix = Data.Suffix or Data.suffix or 'scripts',
+            Build = Data.Build or Data.build or 'developer',
+            Size = Size,
+            FadeSpeed = Data.FadeSpeed or Data.fadespeed or 0.15,
+
+            Pages = {},
+            Entries = {},
+
+            Open = true,
+            Alpha = 1,
+            Shown = false,
+            BaseZ = 10,
+            Class = 'Window',
+
+            X = MathFloor((View.X - Size.X) / 2),
+            Y = MathFloor((View.Y - Size.Y) / 2),
+            Width = Size.X,
+            Height = Size.Y,
+        }
+
+        Window.Window = Window
+
+        local Panel = function(Rect, Fill)
+            Library:DrawRect(Window, function(x, y)
+                local X, Y, W, H = Rect()
+                return Vector2New(x + X, y + Y), Vector2New(W, H)
+            end, Th('Border'), 3)
+
+            Library:DrawRect(Window, function(x, y)
+                local X, Y, W, H = Rect()
+                return Vector2New(x + X + 1, y + Y + 1), Vector2New(W - 2, H - 2)
+            end, Th('Outline'), 4)
+
+            Library:DrawRect(Window, function(x, y)
+                local X, Y, W, H = Rect()
+                return Vector2New(x + X + 2, y + Y + 2), Vector2New(W - 4, H - 4)
+            end, Th(Fill), 5)
+        end
+
+        Library:DrawRect(Window, function(x, y, w)
+            return Vector2New(x - 1, y - 1), Vector2New(w + 2, Window.Height + 2)
+        end, Th('Border'), 0)
+        Library:DrawRect(Window, function(x, y, w)
+            return Vector2New(x, y), Vector2New(w, Window.Height)
+        end, Th('Outline'), 1)
+        Library:DrawRect(Window, function(x, y, w)
+            return Vector2New(x + 1, y + 1), Vector2New(w - 2, Window.Height - 2)
+        end, Th('Background'), 2)
+
+        -- title: "spectral" + accent "scripts", and "build : developer" on the right
+        Library:DrawText(Window, Window.Name, function(x, y)
+            return Vector2New(x + 10, y + 6)
+        end, Th('Text'), 6)
+
+        Library:DrawText(Window, Window.Suffix, function(x, y)
+            return Vector2New(x + 10 + Library:TextWidth(Window.Name), y + 6)
+        end, Th('Accent'), 6)
+
+        Library:DrawText(Window, 'build : ', function(x, y, w)
+            local Total = Library:TextWidth('build : ' .. Window.Build)
+            return Vector2New(x + w - 10 - Total, y + 6)
+        end, Th('Text Dim'), 6)
+
+        Library:DrawText(Window, Window.Build, function(x, y, w)
+            local Total = Library:TextWidth('build : ' .. Window.Build)
+            return Vector2New(x + w - 10 - Total + Library:TextWidth('build : '), y + 6)
+        end, Th('Accent'), 6)
+
+        Panel(function()
+            return 10, 26, 92, Window.Height - 36
+        end, 'Inline')
+
+        Panel(function()
+            return 108, 26, Window.Width - 118, Window.Height - 36
+        end, 'Inline')
+
+        Library:MakeDraggable(Window, function()
+            return Window.X, Window.Y, Window.Width, 26
+        end, function()
+            Library:LayoutWindow(Window)
+        end)
+
+        local FadeToken = 0
+
+        function Window:SetOpen(Bool)
+            if Bool == Window.Open then
+                return
+            end
+
+            Window.Open = Bool
+            Library:CloseAllPopups()
+            Library:StopTyping(false)
+
+            FadeToken += 1
+            local Token = FadeToken
+            local Start = Window.Alpha
+            local Target = Bool and 1 or 0
+            local Started = os.clock()
+
+            Library:Thread(function()
+                while FadeToken == Token do
+                    local Progress = MathClamp((os.clock() - Started) / MathMax(Window.FadeSpeed, 0.01), 0, 1)
+                    Window.Alpha = Start + (Target - Start) * Progress
+                    Library:LayoutWindow(Window)
+
+                    if Progress >= 1 then
+                        break
+                    end
+
+                    RunService.RenderStepped:Wait()
+                end
+            end)
+        end
+
+        function Window:SelectPage(Page, Sub)
+            Library:CloseAllPopups()
+            Library:StopTyping(true)
+
+            for _, Other in Window.Pages do
+                Other.Active = Other == Page
+            end
+
+            if Page.HasSubtabs then
+                Page.ActiveSub = Sub or Page.ActiveSub or Page.SubPages[1]
+            end
+
+            for _, Other in Window.Pages do
+                Library:Tween(Other, 'Glow', Other.Active and 1 or 0, 0.2)
+                for _, SubPage in Other.SubPages do
+                    Library:Tween(SubPage, 'Glow', (Other.Active and Other.ActiveSub == SubPage) and 1 or 0, 0.2)
+                end
+            end
+
+            Library:LayoutWindow(Window)
+        end
+
+        function Window:Layout()
+            Library:LayoutWindow(Window)
+        end
+
+        TableInsert(Library.Windows, Window)
+
+        if not Library.AutoloadQueued then
+            Library.AutoloadQueued = true
+            Library:Thread(function()
+                task.wait(1)
+                Library:RunAutoload()
+            end)
+        end
+
+        Library:QueueLayout(Window)
+
+        return setmetatable(Window, Library)
+    end
+
+    Library.Page = function(self, Data)
+        Data = Data or {}
+        local Window = self
+
+        local Page = {
+            Window = Window,
+            Name = Data.Name or Data.name or 'Page',
+            Columns = Data.Columns or Data.columns or 2,
+            Bottom = Data.Bottom or Data.bottom or false,
+            HasSubtabs = false,
+
+            Active = false,
+            SubPages = {},
+            ActiveSub = nil,
+            ColumnsData = {},
+            Entries = {},
+            LaidOut = false,
+
+            BaseZ = 16,
+            Shown = false,
+            X = 0,
+            Y = 0,
+            Width = 80,
+            Height = 22,
+            Class = 'Page',
+        }
+
+        Page.Glow = 0
+
+        function Page:Activate()
+            Window:SelectPage(Page)
+        end
+
+        Library:CreateColumns(Page, Page.Columns)
+
+        DrawTab(Page, Page.Name, Th('Element'), Th('Selected'))
+
+        if #Window.Pages == 0 then
+            Page.Active = true
+            Page.Glow = 1
+        end
+
+        TableInsert(Window.Pages, Page)
+        Library:QueueLayout(Window)
+
+        return setmetatable(Page, Library.Pages)
+    end
+
+    Library.Pages.SubPage = function(self, Data)
+        Data = Data or {}
+        local Page = self
+
+        local Sub = {
+            Window = Page.Window,
+            ParentPage = Page,
+            Name = Data.Name or Data.name or ('tab ' .. (#Page.SubPages + 1)),
+            Columns = Data.Columns or Data.columns or 2,
+
+            ColumnsData = {},
+            Entries = {},
+            LaidOut = false,
+
+            BaseZ = 16,
+            Shown = false,
+            X = 0,
+            Y = 0,
+            Width = 100,
+            Height = 20,
+            Class = 'SubPage',
+        }
+
+        function Sub:Activate()
+            Page.Window:SelectPage(Page, Sub)
+        end
+
+        Library:CreateColumns(Sub, Sub.Columns)
+
+        DrawTab(Sub, Sub.Name, Th('Element'), Th('Selected'))
+
+        TableInsert(Page.SubPages, Sub)
+        Page.HasSubtabs = true
+
+        if not Page.ActiveSub then
+            Page.ActiveSub = Sub
+        end
+
+        Sub.Glow = (Page.Active and Page.ActiveSub == Sub) and 1 or 0
+
+        Library:QueueLayout(Page.Window)
+
+        return setmetatable(Sub, Library.Pages)
+    end
+
+    Library.Pages.Section = function(self, Data)
+        Data = Data or {}
+
+        local Section = Library:NewBox(self, Data.Side or Data.side or 1)
+        Section.Name = Data.Name or Data.name or 'section'
+
+        Library:BuildBox(Section, Section.Name)
+
+        return setmetatable(Section, Library.Sections)
+    end
+
+    -- Row list shared by Dropdown popups and Listboxes
+    Library.RowList = function(self, Owner, Cfg)
+        local RowH = 15
+        local List = { Scroll = 0, Hover = nil }
+
+        self:DrawRect(Owner, function()
+            if not List.Hover then
+                return nil
+            end
+
+            local Rx, Ry, Rw = Cfg.Rect()
+            return Vector2New(Rx + 1, Ry + Cfg.Pad + (List.Hover - List.Scroll - 1) * RowH),
+                Vector2New(Rw - 2, RowH)
+        end, Th('Hovered Element'), 2)
+
+        for Row = 1, Cfg.Rows do
+            local Entry
+            Entry = self:DrawText(Owner, '', function()
+                local Option = Cfg.GetList()[List.Scroll + Row]
+                if Option == nil then
+                    return nil
+                end
+
+                local Rx, Ry, Rw = Cfg.Rect()
+                Entry.D.Text = Library:Fit(tostring(Option), Rw - 12)
+                return Vector2New(Rx + 6, Ry + Cfg.Pad + (Row - 1) * RowH + 1)
+            end, function()
+                local Option = Cfg.GetList()[List.Scroll + Row]
+                if Option ~= nil and Cfg.IsSelected(Option) then
+                    return Library.Theme.Accent
+                elseif List.Hover == List.Scroll + Row then
+                    return Library.Theme.Text
+                end
+                return Library.Theme['Text Dim']
+            end, 3)
+        end
+
+        local IndexAt = function(Pos)
+            local _, Ry = Cfg.Rect()
+            local Row = MathFloor((Pos.Y - Ry - Cfg.Pad) / RowH) + 1
+            if Row < 1 or Row > Cfg.Rows then
+                return nil
+            end
+
+            local Index = List.Scroll + Row
+            if Index > #Cfg.GetList() then
+                return nil
+            end
+            return Index
+        end
+
+        self:AddHit(Owner, function()
+            local Rx, Ry, Rw = Cfg.Rect()
+            return Rx, Ry, Rw, Cfg.Height()
+        end, {
+            Z = 4,
+            Down = function(Pos)
+                local Index = IndexAt(Pos)
+                if Index then
+                    Cfg.OnPick(Cfg.GetList()[Index])
+                end
+            end,
+            Move = function(Pos)
+                local Index = IndexAt(Pos)
+                if Index ~= List.Hover then
+                    List.Hover = Index
+                    Library:Update(Owner)
+                end
+            end,
+            Leave = function()
+                List.Hover = nil
+                Library:Update(Owner)
+            end,
+            Wheel = function(Delta)
+                local Max = MathMax(0, #Cfg.GetList() - Cfg.Rows)
+                List.Scroll = MathClamp(List.Scroll - Delta, 0, Max)
+                List.Hover = nil
+                Library:Update(Owner)
+            end,
+        })
+
+        return List
+    end
+
+    -- Elements
+    local SetVisibility = function(Element)
+        return function(_, Bool)
+            Element.Visible = Bool
+            Library:QueueLayout(Element.Window)
+        end
+    end
+
+    local Darken = function(Color, Amount)
+        return Color:Lerp(Color3.new(0, 0, 0), Amount)
+    end
+
+    local Lighten = function(Color, Amount)
+        return Color:Lerp(Color3.new(1, 1, 1), Amount)
+    end
+
+    Library.Sections.Divider = function(self, Data)
+        local Divider = Library:NewElement(self, 'Divider', 7, Data)
+
+        Library:DrawRect(Divider, function(x, y, w)
+            return Vector2New(x, y + 3), Vector2New(w, 1)
+        end, Th('Outline'), 1)
+
+        Divider.SetVisibility = SetVisibility(Divider)
+
+        return Divider
+    end
+
+    Library.Sections.Label = function(self, Data)
+        Data = Data or {}
+
+        local Label = Library:NewElement(self, 'Label', 12, Data)
+        Label.Name = Data.Name or Data.name or 'label'
+        Label.Alignment = Data.Alignment or Data.alignment or 'Left'
+
+        local Text
+        Text = Library:DrawText(Label, Label.Name, function(x, y, w)
+            Text.D.Text = Label.Name
+            local TW = Library:TextWidth(Label.Name)
+
+            if Label.Alignment == 'Center' then
+                return Vector2New(x + (w - TW) / 2, y - 2)
+            elseif Label.Alignment == 'Right' then
+                return Vector2New(x + w - TW, y - 2)
+            end
+
+            return Vector2New(x, y - 2)
+        end, Th('Text Dim'), 2)
+
+        function Label:Set(NewText)
+            Label.Name = NewText
+            Library:Update(Label)
+        end
+
+        Label.SetVisibility = SetVisibility(Label)
+        Library:AddExtensions(Label)
+
+        return Label
+    end
+
+    Library.Sections.Toggle = function(self, Data)
+        Data = Data or {}
+
+        local Toggle = Library:NewElement(self, 'Toggle', 10, Data)
+        Toggle.Name = Data.Name or Data.name or 'toggle'
+        Toggle.Flag = Data.Flag or Data.flag or Library:NextFlag()
+        Toggle.Default = Data.Default or Data.default or false
+        Toggle.Callback = Data.Callback or Data.callback or function() end
+        Toggle.Value = false
+        Toggle.Listeners = {}
+
+        Library.Flags[Toggle.Flag] = false
+
+        -- checkbox
+        Library:DrawRect(Toggle, function(x, y)
+            return Vector2New(x, y), Vector2New(10, 10)
+        end, function()
+            return Library.Theme.Border:Lerp(Library.Theme.Outline, 0.4 + (Toggle.HoverAnim or 0) * 0.6)
+        end, 0)
+
+        Library:DrawRect(Toggle, function(x, y)
+            return Vector2New(x + 1, y + 1), Vector2New(8, 8)
+        end, function()
+            return Library.Theme.Element
+        end, 1)
+
+        for Strip = 1, 2 do
+            local Fill = Library:DrawRect(Toggle, function(x, y)
+                return Vector2New(x + 1, y + 1 + (Strip - 1) * 4), Vector2New(8, 4)
+            end, function()
+                if Strip == 1 then
+                    return Lighten(Library.Theme.Accent, 0.18)
+                end
+                return Darken(Library.Theme.Accent, 0.22)
+            end, 2)
+
+            Fill.OpacityFn = function()
+                return Toggle.Anim or 0
+            end
+        end
+
+        Library:DrawText(Toggle, Toggle.Name, function(x, y)
+            return Vector2New(x + 16, y - 2)
+        end, function()
+            return Library.Theme['Text Dim']:Lerp(Library.Theme.Text, Toggle.Anim or 0)
+        end, 2)
+
+        Library:AddHit(Toggle, function()
+            return Toggle.X, Toggle.Y, Toggle.Width, 10
+        end, {
+            Down = function()
+                Toggle:Set(not Toggle.Value)
+            end,
+            Enter = function()
+                Library:Tween(Toggle, 'HoverAnim', 1, 0.12)
+            end,
+            Leave = function()
+                Library:Tween(Toggle, 'HoverAnim', 0, 0.12)
+            end,
+        })
+
+        function Toggle:Get()
+            return Toggle.Value
+        end
+
+        function Toggle:Set(Bool)
+            if Bool == nil then
+                Bool = not Toggle.Value
+            end
+
+            Toggle.Value = Bool and true or false
+            Library.Flags[Toggle.Flag] = Toggle.Value
+            Library:Tween(Toggle, 'Anim', Toggle.Value and 1 or 0, 0.16)
+
+            for _, Listener in Toggle.Listeners do
+                Listener(Toggle.Value)
+            end
+
+            Library:SafeCall(Toggle.Callback, Toggle.Value)
+        end
+
+        Toggle.SetVisibility = SetVisibility(Toggle)
+        Library:AddExtensions(Toggle)
+
+        if Toggle.Default then
+            Toggle:Set(true)
+        end
+
+        Library.SetFlags[Toggle.Flag] = function(Value)
+            Toggle:Set(Value)
+        end
+
+        return Toggle
+    end
+
+    Library.Sections.Button = function(self, Data)
+        Data = Data or {}
+
+        local Button = Library:NewElement(self, 'Button', 16, Data)
+        Button.Name = Data.Name or Data.name or 'button'
+        Button.Callback = Data.Callback or Data.callback or function() end
+        Button.Pressed = false
+
+        Library:DrawRect(Button, function(x, y, w)
+            return Vector2New(x, y), Vector2New(w, 16)
+        end, Th('Border'), 0)
+
+        Library:DrawRect(Button, function(x, y, w)
+            return Vector2New(x + 1, y + 1), Vector2New(w - 2, 14)
+        end, function()
+            if Button.Pressed then
+                return Library.Theme.Accent
+            end
+            return Library.Theme.Element:Lerp(Library.Theme['Hovered Element'], Button.HoverAnim or 0)
+        end, 1)
+
+        Library:DrawText(Button, Button.Name, function(x, y, w)
+            return Vector2New(x + w / 2, y + 1)
+        end, function()
+            return Button.Pressed and Library.Theme.Background or Library.Theme.Text
+        end, 2, { Center = true })
+
+        function Button:Press()
+            Library:SafeCall(Button.Callback)
+
+            Button.Pressed = true
+            Library:Recolor(Button)
+
+            task.delay(0.1, function()
+                Button.Pressed = false
+                if not Library.Unloaded then
+                    Library:Recolor(Button)
+                end
+            end)
+        end
+
+        Library:AddHit(Button, function()
+            return Button.X, Button.Y, Button.Width, 16
+        end, {
+            Down = function()
+                Button:Press()
+            end,
+            Enter = function()
+                Library:Tween(Button, 'HoverAnim', 1, 0.12)
+            end,
+            Leave = function()
+                Library:Tween(Button, 'HoverAnim', 0, 0.12)
+            end,
+        })
+
+        Button.SetVisibility = SetVisibility(Button)
+
+        return Button
+    end
+
+    Library.Sections.Slider = function(self, Data)
+        Data = Data or {}
+
+        local Slider = Library:NewElement(self, 'Slider', 24, Data)
+        Slider.Name = Data.Name or Data.name or 'slider'
+        Slider.Flag = Data.Flag or Data.flag or Library:NextFlag()
+        Slider.Min = Data.Min or Data.min or 0
+        Slider.Max = Data.Max or Data.max or 100
+        Slider.Default = Data.Default or Data.default or Slider.Min
+        Slider.Suffix = Data.Suffix or Data.suffix or ''
+        Slider.Decimals = Data.Decimals or Data.decimals or 1
+        Slider.Callback = Data.Callback or Data.callback or function() end
+        Slider.Value = Slider.Min
+
+        Library:DrawText(Slider, Slider.Name, function(x, y)
+            return Vector2New(x, y - 2)
+        end, Th('Text'), 2)
+
+        -- track
+        Library:DrawRect(Slider, function(x, y, w)
+            return Vector2New(x, y + 13), Vector2New(w, 11)
+        end, Th('Border'), 0)
+
+        Library:DrawRect(Slider, function(x, y, w)
+            return Vector2New(x + 1, y + 14), Vector2New(w - 2, 9)
+        end, function()
+            return Library.Theme.Element:Lerp(Library.Theme['Hovered Element'], Slider.HoverAnim or 0)
+        end, 1)
+
+        -- fill (light top, darker bottom)
+        for Strip = 1, 3 do
+            Library:DrawRect(Slider, function(x, y, w)
+                local Range = Slider.Max - Slider.Min
+                local Percent = Range == 0 and 0 or ((Slider.Display or Slider.Value) - Slider.Min) / Range
+                local Width = MathFloor((w - 2) * Percent)
+                if Width < 1 then
+                    return nil
+                end
+                return Vector2New(x + 1, y + 14 + (Strip - 1) * 3), Vector2New(Width, 3)
+            end, function()
+                local Accent = Library.Theme.Accent
+                if Strip == 1 then
+                    return Lighten(Accent, 0.22)
+                elseif Strip == 2 then
+                    return Accent
+                end
+                return Darken(Accent, 0.28)
+            end, 2)
+        end
+
+        local Value
+        Value = Library:DrawText(Slider, '', function(x, y, w)
+            Value.D.Text = tostring(Slider.Value) .. Slider.Suffix
+            return Vector2New(x + w / 2, y + 12)
+        end, Th('Text'), 3, { Center = true, Size = 11 })
+
+        local FromMouse = function(Pos)
+            local Percent = MathClamp((Pos.X - Slider.X - 1) / MathMax(1, Slider.Width - 2), 0, 1)
+            Slider:Set(Slider.Min + (Slider.Max - Slider.Min) * Percent)
+        end
+
+        Library:AddHit(Slider, function()
+            return Slider.X, Slider.Y + 13, Slider.Width, 11
+        end, {
+            Down = function(Pos)
+                FromMouse(Pos)
+                Library.Dragging = { Move = FromMouse }
+            end,
+            Enter = function()
+                Library:Tween(Slider, 'HoverAnim', 1, 0.12)
+            end,
+            Leave = function()
+                Library:Tween(Slider, 'HoverAnim', 0, 0.12)
+            end,
+        })
+
+        function Slider:Set(NewValue)
+            Slider.Value = MathClamp(Library:Round(NewValue, Slider.Decimals), Slider.Min, Slider.Max)
+            Library.Flags[Slider.Flag] = Slider.Value
+            Library:Tween(Slider, 'Display', Slider.Value, 0.12)
+            Library:Update(Slider)
+            Library:SafeCall(Slider.Callback, Slider.Value)
+        end
+
+        function Slider:Get()
+            return Slider.Value
+        end
+
+        Slider.SetVisibility = SetVisibility(Slider)
+
+        Slider:Set(Slider.Default)
+
+        Library.SetFlags[Slider.Flag] = function(NewValue)
+            Slider:Set(NewValue)
+        end
+
+        return Slider
+    end
+
+    Library.Sections.Textbox = function(self, Data)
+        Data = Data or {}
+
+        local Textbox = Library:NewElement(self, 'Textbox', 28, Data)
+        Textbox.Name = Data.Name or Data.name or 'textbox'
+        Textbox.Flag = Data.Flag or Data.flag or Library:NextFlag()
+        Textbox.Placeholder = Data.Placeholder or Data.placeholder or '...'
+        Textbox.Default = Data.Default or Data.default or ''
+        Textbox.Callback = Data.Callback or Data.callback or function() end
+        Textbox.Value = ''
+
+        local IsTyping = function()
+            return Library.Typing and Library.Typing.Owner == Textbox
+        end
+
+        Library:DrawText(Textbox, Textbox.Name, function(x, y)
+            return Vector2New(x, y - 2)
+        end, Th('Text'), 2)
+
+        Library:DrawRect(Textbox, function(x, y, w)
+            return Vector2New(x, y + 13), Vector2New(w, 15)
+        end, function()
+            return IsTyping() and Library.Theme.Accent or Library.Theme.Border
+        end, 0)
+
+        Library:DrawRect(Textbox, function(x, y, w)
+            return Vector2New(x + 1, y + 14), Vector2New(w - 2, 13)
+        end, function()
+            return Library.Theme.Element:Lerp(Library.Theme['Hovered Element'], Textbox.HoverAnim or 0)
+        end, 1)
+
+        local Text
+        Text = Library:DrawText(Textbox, '', function(x, y, w)
+            local Shown
+            if IsTyping() then
+                Shown = Library.Typing.Buffer .. (Library.Typing.Blink and '|' or '')
+            elseif Textbox.Value ~= '' then
+                Shown = Textbox.Value
+            else
+                Shown = Textbox.Placeholder
+            end
+
+            Text.D.Text = Library:Fit(Shown, w - 12, true)
+            return Vector2New(x + 5, y + 13)
+        end, function()
+            if IsTyping() then
+                return Library.Theme.Accent
+            elseif Textbox.Value == '' then
+                return Library.Theme['Text Dim']
+            end
+            return Library.Theme.Text
+        end, 2)
+
+        Library:AddHit(Textbox, function()
+            return Textbox.X, Textbox.Y + 13, Textbox.Width, 15
+        end, {
+            Down = function()
+                if IsTyping() then
+                    return
+                end
+
+                Library:StartTyping({
+                    Owner = Textbox,
+                    Initial = Textbox.Value,
+                    Max = 64,
+                    Update = function()
+                        Library:Update(Textbox)
+                    end,
+                    Done = function(NewValue)
+                        Textbox:Set(NewValue)
+                    end,
+                })
+            end,
+            Enter = function()
+                Library:Tween(Textbox, 'HoverAnim', 1, 0.12)
+            end,
+            Leave = function()
+                Library:Tween(Textbox, 'HoverAnim', 0, 0.12)
+            end,
+        })
+
+        function Textbox:Get()
+            return Textbox.Value
+        end
+
+        function Textbox:Set(NewValue)
+            Textbox.Value = tostring(NewValue)
+            Library.Flags[Textbox.Flag] = Textbox.Value
+            Library:Update(Textbox)
+            Library:SafeCall(Textbox.Callback, Textbox.Value)
+        end
+
+        Textbox.SetVisibility = SetVisibility(Textbox)
+
+        if Textbox.Default ~= '' then
+            Textbox:Set(Textbox.Default)
+        end
+
+        Library.SetFlags[Textbox.Flag] = function(NewValue)
+            Textbox:Set(NewValue)
+        end
+
+        return Textbox
+    end
+
+    Library.Sections.Dropdown = function(self, Data)
+        Data = Data or {}
+
+        local Dropdown = Library:NewElement(self, 'Dropdown', 28, Data)
+        Dropdown.Name = Data.Name or Data.name or 'dropdown'
+        Dropdown.Flag = Data.Flag or Data.flag or Library:NextFlag()
+        Dropdown.Multi = Data.Multi or Data.multi or false
+        Dropdown.Callback = Data.Callback or Data.callback or function() end
+        Dropdown.List = {}
+        Dropdown.Value = Dropdown.Multi and {} or nil
+
+        for _, Option in (Data.Items or Data.items or { 'one', 'two', 'three' }) do
+            TableInsert(Dropdown.List, tostring(Option))
+        end
+
+        local Popup = {
+            Window = Dropdown.Window,
+            Entries = {},
+            BaseZ = Dropdown.BaseZ + 100,
+            X = 0,
+            Y = 0,
+            Width = 0,
+            Height = 0,
+            Open = false,
+            Shown = false,
+            Parent = ParentPopup(Dropdown),
+            Class = 'DropdownPopup',
+        }
+
+        Popup.AnchorRect = function()
+            return Dropdown.X, Dropdown.Y + 13, Dropdown.Width, 15
+        end
+
+        Library:DrawRect(Popup, function(x, y, w)
+            return Vector2New(x, y), Vector2New(w, Popup.Height)
+        end, Th('Border'), 0)
+        Library:DrawRect(Popup, function(x, y, w)
+            return Vector2New(x + 1, y + 1), Vector2New(w - 2, Popup.Height - 2)
+        end, Th('Outline'), 1)
+        Library:DrawRect(Popup, function(x, y, w)
+            return Vector2New(x + 2, y + 2), Vector2New(w - 4, Popup.Height - 4)
+        end, Th('Inline'), 2)
+
+        local Rows = Library:RowList(Popup, {
+            Rows = 8,
+            Pad = 2,
+            Rect = function()
+                return Popup.X, Popup.Y, Popup.Width
+            end,
+            Height = function()
+                return Popup.Height
+            end,
+            GetList = function()
+                return Dropdown.List
+            end,
+            IsSelected = function(Option)
+                if Dropdown.Multi then
+                    return TableFind(Dropdown.Value, Option) ~= nil
+                end
+                return Dropdown.Value == Option
+            end,
+            OnPick = function(Option)
+                if Dropdown.Multi then
+                    local Selected = {}
+                    for _, Value in Dropdown.Value do
+                        Selected[Value] = true
+                    end
+                    Selected[Option] = not Selected[Option] or nil
+
+                    local New = {}
+                    for _, Value in Dropdown.List do
+                        if Selected[Value] then
+                            TableInsert(New, Value)
+                        end
+                    end
+                    Dropdown:Set(New)
+                else
+                    Dropdown:Set(Option)
+                    Library:ClosePopup(Popup)
+                end
+            end,
+        })
+
+        Popup.OnOpen = function()
+            local View = Library:Viewport()
+            Popup.Width = Dropdown.Width
+            Popup.Height = MathMin(#Dropdown.List, 8) * 15 + 4
+            Popup.X = Dropdown.X
+            Popup.Y = Dropdown.Y + 29
+
+            if Popup.Y + Popup.Height > View.Y - 4 then
+                Popup.Y = Dropdown.Y + 13 - Popup.Height - 1
+            end
+
+            Rows.Scroll = 0
+            Rows.Hover = nil
+        end
+
+        Popup.OnClose = function()
+            Library:Update(Dropdown)
+        end
+
+        Library:DrawText(Dropdown, Dropdown.Name, function(x, y)
+            return Vector2New(x, y - 2)
+        end, Th('Text'), 2)
+
+        Library:DrawRect(Dropdown, function(x, y, w)
+            return Vector2New(x, y + 13), Vector2New(w, 15)
+        end, Th('Border'), 0)
+
+        Library:DrawRect(Dropdown, function(x, y, w)
+            return Vector2New(x + 1, y + 14), Vector2New(w - 2, 13)
+        end, function()
+            return Library.Theme.Element:Lerp(Library.Theme['Hovered Element'], Dropdown.HoverAnim or 0)
+        end, 1)
+
+        local Value
+        Value = Library:DrawText(Dropdown, '', function(x, y, w)
+            local Text = 'none'
+            if Dropdown.Multi then
+                if #Dropdown.Value > 0 then
+                    Text = TableConcat(Dropdown.Value, ', ')
+                end
+            elseif Dropdown.Value then
+                Text = Dropdown.Value
+            end
+
+            Value.D.Text = Library:Fit(Text, w - 26)
+            return Vector2New(x + 5, y + 13)
+        end, function()
+            local Empty = Dropdown.Multi and #Dropdown.Value == 0 or (not Dropdown.Multi and not Dropdown.Value)
+            return Empty and Library.Theme['Text Dim'] or Library.Theme.Text
+        end, 2)
+
+        local Glyph
+        Glyph = Library:DrawText(Dropdown, '+', function(x, y, w)
+            Glyph.D.Text = Popup.Open and '-' or '+'
+            return Vector2New(x + w - 11, y + 13)
+        end, Th('Text'), 2)
+
+        Library:AddHit(Dropdown, function()
+            return Dropdown.X, Dropdown.Y + 13, Dropdown.Width, 15
+        end, {
+            Down = function()
+                if Popup.Open then
+                    Library:ClosePopup(Popup)
+                else
+                    Library:OpenPopup(Popup)
+                end
+                Library:Update(Dropdown)
+            end,
+            Enter = function()
+                Library:Tween(Dropdown, 'HoverAnim', 1, 0.12)
+            end,
+            Leave = function()
+                Library:Tween(Dropdown, 'HoverAnim', 0, 0.12)
+            end,
+        })
+
+        function Dropdown:Get()
+            return Dropdown.Value
+        end
+
+        function Dropdown:Set(Option)
+            if Dropdown.Multi then
+                if type(Option) ~= 'table' then
+                    return
+                end
+
+                local New = {}
+                for _, Item in Option do
+                    if TableFind(Dropdown.List, Item) then
+                        TableInsert(New, Item)
+                    end
+                end
+                Dropdown.Value = New
+            else
+                if Option ~= nil and not TableFind(Dropdown.List, Option) then
+                    return
+                end
+                Dropdown.Value = Option
+            end
+
+            Library.Flags[Dropdown.Flag] = Dropdown.Value
+            Library:Update(Dropdown)
+            Library:Update(Popup)
+            Library:SafeCall(Dropdown.Callback, Dropdown.Value)
+        end
+
+        function Dropdown:Refresh(List)
+            Dropdown.List = {}
+            for _, Option in List do
+                TableInsert(Dropdown.List, tostring(Option))
+            end
+
+            if Dropdown.Multi then
+                Dropdown:Set(Dropdown.Value)
+            elseif Dropdown.Value and not TableFind(Dropdown.List, Dropdown.Value) then
+                Dropdown.Value = nil
+                Library.Flags[Dropdown.Flag] = nil
+            end
+
+            Rows.Scroll = 0
+            Library:Update(Dropdown)
+        end
+
+        Dropdown.SetVisibility = SetVisibility(Dropdown)
+
+        local Default = Data.Default or Data.default
+        if Default ~= nil then
+            Dropdown:Set(Default)
+        end
+
+        Library.SetFlags[Dropdown.Flag] = function(Option)
+            Dropdown:Set(Option)
+        end
+
+        return Dropdown
+    end
+
+    -- Keybind box (the little "none" box on the right of a row)
+    Library.CreateKeybind = function(self, Data)
+        local Parent = Data.Parent
+
+        local Keybind = {
+            Key = nil,
+            Value = 'none',
+            Mode = Data.Mode or 'Toggle',
+            Toggled = false,
+            Picking = false,
+            Name = Data.Name,
+            Flag = Data.Flag,
+            Callback = Data.Callback,
+            Class = 'Keybind',
+        }
+
+        -- a keybind attached to a toggle only counts while that toggle is on
+        local Effective = function()
+            return Keybind.Toggled and (Parent.Class ~= 'Toggle' or Parent.Value)
+        end
+
+        local Modes = { 'Hold', 'Toggle', 'Always' }
+
+        local Text = function()
+            return Keybind.Picking and '...' or Keybind.Value
+        end
+
+        local Widget = self:NewWidget(Parent, 'Keybind', 26, 11)
+        Widget.GetWidth = function()
+            return MathMax(26, Library:TextWidth(Text()) + 10)
+        end
+
+        self:DrawRect(Widget, function(x, y)
+            return Vector2New(x, y), Vector2New(Widget.Width, 11)
+        end, Th('Border'), 0)
+
+        self:DrawRect(Widget, function(x, y)
+            return Vector2New(x + 1, y + 1), Vector2New(Widget.Width - 2, 9)
+        end, function()
+            return Library.Theme.Element:Lerp(Library.Theme['Hovered Element'], Widget.HoverAnim or 0)
+        end, 1)
+
+        local KeyText
+        KeyText = self:DrawText(Widget, 'none', function(x, y)
+            KeyText.D.Text = Text()
+            return Vector2New(x + Widget.Width / 2, y - 2)
+        end, function()
+            return (Keybind.Picking or Effective()) and Library.Theme.Accent or Library.Theme['Text Dim']
+        end, 2, { Center = true, Size = 11 })
+
+        -- right click: mode list
+        local Menu = {
+            Window = Parent.Window,
+            Entries = {},
+            BaseZ = Parent.BaseZ + 100,
+            X = 0,
+            Y = 0,
+            Width = 56,
+            Height = 49,
+            Open = false,
+            Shown = false,
+            Parent = ParentPopup(Parent),
+            Class = 'KeybindMenu',
+        }
+
+        Menu.AnchorRect = function()
+            return Widget.X, Widget.Y, Widget.Width, Widget.Height
+        end
+
+        Menu.OnOpen = function()
+            local View = Library:Viewport()
+            Menu.X = MathClamp(Widget.X + Widget.Width - Menu.Width, 4, MathMax(4, View.X - Menu.Width - 4))
+            Menu.Y = Widget.Y + 14
+
+            if Menu.Y + Menu.Height > View.Y - 4 then
+                Menu.Y = Widget.Y - Menu.Height - 3
+            end
+        end
+
+        self:DrawRect(Menu, function(x, y)
+            return Vector2New(x, y), Vector2New(Menu.Width, Menu.Height)
+        end, Th('Border'), 0)
+        self:DrawRect(Menu, function(x, y)
+            return Vector2New(x + 1, y + 1), Vector2New(Menu.Width - 2, Menu.Height - 2)
+        end, Th('Outline'), 1)
+        self:DrawRect(Menu, function(x, y)
+            return Vector2New(x + 2, y + 2), Vector2New(Menu.Width - 4, Menu.Height - 4)
+        end, Th('Inline'), 2)
+
+        for Index, Mode in Modes do
+            self:DrawText(Menu, Mode:lower(), function(x, y)
+                return Vector2New(x + 7, y + 3 + (Index - 1) * 14)
+            end, function()
+                return Keybind.Mode == Mode and Library.Theme.Accent or Library.Theme['Text Dim']
+            end, 3)
+        end
+
+        self:AddHit(Menu, function()
+            return Menu.X, Menu.Y, Menu.Width, Menu.Height
+        end, {
+            Z = 4,
+            Down = function(Pos)
+                local Mode = Modes[MathFloor((Pos.Y - Menu.Y - 3) / 14) + 1]
+                if Mode then
+                    Keybind:SetMode(Mode)
+                    Library:ClosePopup(Menu)
+                end
+            end,
+        })
+
+        local Commit = function()
+            Library.Flags[Keybind.Flag] = {
+                Mode = Keybind.Mode,
+                Key = Keybind.Key,
+                Toggled = Effective() and true or false,
+            }
+
+            Library:Recolor(Widget)
+            Library:QueueLayout(Parent.Window)
+            Library:SafeCall(Keybind.Callback, Effective() and true or false)
+        end
+
+        function Keybind:Get()
+            return Effective() and true or false, Keybind.Key, Keybind.Mode
+        end
+
+        function Keybind:SetKey(Key)
+            Keybind.Key = Key
+            Keybind.Value = Key and Library:KeyName(Key):lower() or 'none'
+            Keybind.Toggled = Keybind.Mode == 'Always'
+            Keybind.Picking = false
+            Commit()
+        end
+
+        function Keybind:SetMode(Mode)
+            Keybind.Mode = Mode
+            Keybind.Toggled = Mode == 'Always'
+            Commit()
+        end
+
+        function Keybind:Set(Value)
+            if typeof(Value) == 'EnumItem' then
+                Keybind:SetKey(Value)
+            elseif type(Value) == 'string' and TableFind(Modes, Value) then
+                Keybind:SetMode(Value)
+            elseif type(Value) == 'table' then
+                if Value.Mode and TableFind(Modes, Value.Mode) then
+                    Keybind.Mode = Value.Mode
+                end
+                if Value.Key ~= nil then
+                    Keybind:SetKey(Library:ParseKey(Value.Key))
+                else
+                    Keybind:SetMode(Keybind.Mode)
+                end
+            elseif type(Value) == 'string' then
+                Keybind:SetKey(Library:ParseKey(Value))
+            end
+        end
+
+        function Keybind:Press(Down)
+            if Keybind.Mode == 'Toggle' then
+                if Down then
+                    Keybind.Toggled = not Keybind.Toggled
+                end
+            elseif Keybind.Mode == 'Hold' then
+                Keybind.Toggled = Down
+            else
+                Keybind.Toggled = true
+            end
+            Commit()
+        end
+
+        function Keybind:Check(Input, Down)
+            local Key = Keybind.Key
+            if not Key or Library.Typing or Library.Binding then
+                return
+            end
+
+            if Parent.Class == 'Toggle' and not Parent.Value then
+                return
+            end
+
+            if Input.KeyCode == Key or Input.UserInputType == Key then
+                if Down or Keybind.Mode == 'Hold' then
+                    Keybind:Press(Down)
+                end
+            end
+        end
+
+        function Keybind:Bind(Input)
+            local Key
+            if Input.UserInputType == Enum.UserInputType.Keyboard then
+                Key = Input.KeyCode
+                if Key == Enum.KeyCode.Escape or Key == Enum.KeyCode.Backspace then
+                    Key = nil
+                end
+            elseif
+                Input.UserInputType == Enum.UserInputType.MouseButton1
+                or Input.UserInputType == Enum.UserInputType.MouseButton2
+                or Input.UserInputType == Enum.UserInputType.MouseButton3
+            then
+                Key = Input.UserInputType
+            else
+                return
+            end
+
+            Library.Binding = nil
+            Keybind:SetKey(Key)
+        end
+
+        self:AddHit(Widget, function()
+            return Widget.X, Widget.Y, Widget.Width, Widget.Height
+        end, {
+            Z = 3,
+            Down = function()
+                if Keybind.Picking then
+                    return
+                end
+                Keybind.Picking = true
+                Library.Binding = Keybind
+                Library:Recolor(Widget)
+                Library:QueueLayout(Parent.Window)
+            end,
+            Right = function()
+                if Menu.Open then
+                    Library:ClosePopup(Menu)
+                else
+                    Library:OpenPopup(Menu)
+                end
+            end,
+            Enter = function()
+                Library:Tween(Widget, 'HoverAnim', 1, 0.12)
+            end,
+            Leave = function()
+                Library:Tween(Widget, 'HoverAnim', 0, 0.12)
+            end,
+        })
+
+        if Parent.Listeners then
+            TableInsert(Parent.Listeners, function(Value)
+                if not Value and Keybind.Mode ~= 'Always' then
+                    Keybind.Toggled = false
+                end
+                Commit()
+            end)
+        end
+
+        TableInsert(Library.Keybinds, Keybind)
+
+        if Data.Default then
+            Keybind:SetKey(Library:ParseKey(Data.Default))
+        else
+            Commit()
+        end
+
+        Library.SetFlags[Keybind.Flag] = function(Value)
+            Keybind:Set(Value)
+        end
+
+        return Keybind
+    end
+
+    -- the "..." button: opens a popup that accepts every element
+    Library.CreateSettings = function(self, Parent, Data)
+        local Popup = {
+            Window = Parent.Window,
+            Page = Parent.Page,
+            Items = {},
+            Entries = {},
+            Widgets = {},
+            BaseZ = (Parent.BaseZ >= 200) and (Parent.BaseZ + 100) or 200,
+            X = 0,
+            Y = 0,
+            Width = Data.Width or Data.width or 150,
+            Height = 16,
+            Open = false,
+            Shown = false,
+            IsPopup = true,
+            Parent = ParentPopup(Parent),
+            Class = 'Settings',
+        }
+        Popup.Children = Popup.Items
+
+        local Gear = self:NewWidget(Parent, 'Gear', 12, 9)
+
+        Popup.AnchorRect = function()
+            return Gear.X - 2, Gear.Y - 2, 16, 13
+        end
+
+        local DotColor = function()
+            if Popup.Open then
+                return Library.Theme.Accent
+            end
+            return Library.Theme['Text Dim']:Lerp(Library.Theme.Text, Gear.HoverAnim or 0)
+        end
+
+        for Dot = 0, 2 do
+            self:DrawRect(Gear, function(x, y)
+                return Vector2New(x + Dot * 4, y + 6), Vector2New(2, 2)
+            end, DotColor, 1)
+        end
+
+        self:AddHit(Gear, function()
+            return Gear.X - 2, Gear.Y - 2, 16, 13
+        end, {
+            Z = 3,
+            Down = function()
+                if Popup.Open then
+                    Library:ClosePopup(Popup)
+                else
+                    Library:OpenPopup(Popup)
+                end
+            end,
+            Enter = function()
+                Library:Tween(Gear, 'HoverAnim', 1, 0.12)
+            end,
+            Leave = function()
+                Library:Tween(Gear, 'HoverAnim', 0, 0.12)
+            end,
+        })
+
+        self:DrawRect(Popup, function(x, y, w)
+            return Vector2New(x, y), Vector2New(w, Popup.Height)
+        end, Th('Border'), 0)
+        self:DrawRect(Popup, function(x, y, w)
+            return Vector2New(x + 1, y + 1), Vector2New(w - 2, Popup.Height - 2)
+        end, Th('Outline'), 1)
+        self:DrawRect(Popup, function(x, y, w)
+            return Vector2New(x + 2, y + 2), Vector2New(w - 4, Popup.Height - 4)
+        end, Th('Inline'), 2)
+
+        Popup.OnOpen = function()
+            local View = Library:Viewport()
+            Popup.Height = 16 + Library:ItemsHeight(Popup.Items)
+            Popup.X = MathClamp(Gear.X + Gear.Width - Popup.Width, 4, MathMax(4, View.X - Popup.Width - 4))
+            Popup.Y = Gear.Y + 14
+
+            if Popup.Y + Popup.Height > View.Y - 4 then
+                Popup.Y = View.Y - 4 - Popup.Height
+            end
+
+            Popup.Y = MathMax(4, Popup.Y)
+            Library:Refresh(Popup)
+            Library:LayoutItems(Popup.Items, Popup.X + 8, Popup.Y + 8, Popup.Width - 16, -MathHuge, MathHuge)
+        end
+
+        Popup.OnClose = function()
+            Library:Recolor(Gear)
+        end
+
+        return setmetatable(Popup, Library.Sections)
+    end
+
+    Library.AddExtensions = function(self, Element)
+        function Element:Keybind(Data)
+            Data = Data or {}
+            return Library:CreateKeybind({
+                Parent = Element,
+                Name = Data.Name or Data.name or 'keybind',
+                Flag = Data.Flag or Data.flag or Library:NextFlag(),
+                Default = Data.Default or Data.default,
+                Mode = Data.Mode or Data.mode or 'Toggle',
+                Callback = Data.Callback or Data.callback or function() end,
+            })
+        end
+
+        function Element:Settings(Data)
+            return Library:CreateSettings(Element, Data or {})
+        end
+    end
+
+    Library.LayoutNotifications = function(self)
+        local View = self:Viewport()
+        local Y = 14
+
+        for _, Notif in self.Notifications do
+            Notif.X = MathFloor(View.X / 2 - Notif.Width / 2)
+            Notif.Y = Y
+            self:Refresh(Notif)
+            Y += Notif.Height + 6
+        end
+    end
+
+    Library.Notification = function(self, Text, Duration, Color)
+        if self.Unloaded then
+            return
+        end
+
+        Duration = Duration or 4
+        Text = tostring(Text)
+
+        local Lines = 1
+        for _ in Text:gmatch('\n') do
+            Lines += 1
+        end
+
+        local Notif = {
+            Entries = {},
+            BaseZ = 900,
+            Shown = true,
+            Alpha = 0,
+            X = 0,
+            Y = 14,
+            Width = self:TextWidth(Text) + 24,
+            Height = 8 + Lines * 14,
+            Class = 'Notification',
+        }
+
+        self:DrawRect(Notif, function(x, y)
+            return Vector2New(x, y), Vector2New(Notif.Width, Notif.Height)
+        end, Th('Border'), 0)
+        self:DrawRect(Notif, function(x, y)
+            return Vector2New(x + 1, y + 1), Vector2New(Notif.Width - 2, Notif.Height - 2)
+        end, Th('Background'), 1)
+        self:DrawRect(Notif, function(x, y)
+            return Vector2New(x + 1, y + 1), Vector2New(3, Notif.Height - 2)
+        end, function()
+            return Color or Library.Theme.Accent
+        end, 2)
+        self:DrawText(Notif, Text, function(x, y)
+            return Vector2New(x + 11, y + 4)
+        end, Th('Text'), 3)
+
+        TableInsert(self.Notifications, Notif)
+        self:LayoutNotifications()
+
+        self:Thread(function()
+            local Fade = function(From, To, Time)
+                local Started = os.clock()
+                while true do
+                    local Progress = MathClamp((os.clock() - Started) / Time, 0, 1)
+                    Notif.Alpha = From + (To - From) * Progress
+                    Library:Refresh(Notif)
+                    if Progress >= 1 then
+                        break
+                    end
+                    RunService.RenderStepped:Wait()
+                end
+            end
+
+            Fade(0, 1, 0.2)
+            task.wait(Duration)
+            Fade(1, 0, 0.25)
+
+            local Index = TableFind(Library.Notifications, Notif)
+            if Index then
+                TableRemove(Library.Notifications, Index)
+            end
+
+            Library:RemoveOwner(Notif)
+            Library:LayoutNotifications()
+        end)
+    end
+
 end
 
+GetGenv().Library = Library
+
+--// Example (matches the screenshot) - delete everything below to use only the library
+local Window = Library:Window({
+    Name = 'spectral',
+    Suffix = 'scripts',
+    Build = 'developer',
+    Size = Vector2.new(440, 384),
+})
+
+local Ragebot = Window:Page({ Name = 'ragebot' })
+local RagebotMain = Ragebot:SubPage({ Name = 'ragebot', Columns = 2 })
+local AntiAim = Ragebot:SubPage({ Name = 'anti aim', Columns = 2 })
+
+local Legitbot = Window:Page({ Name = 'legitbot' })
+local Render = Window:Page({ Name = 'render' })
+local Character = Window:Page({ Name = 'character' })
+local Environment = Window:Page({ Name = 'environment' })
+local Utilities = Window:Page({ Name = 'utilities' })
+local Servers = Window:Page({ Name = 'servers' })
+local Cosmetics = Window:Page({ Name = 'cosmetics' })
+local Extensions = Window:Page({ Name = 'extensions', Bottom = true })
+local Configs = Window:Page({ Name = 'configs', Bottom = true })
+
+-- ragebot > ragebot
+local Main = RagebotMain:Section({ Name = 'ragebot', Side = 1 })
+
+Main:Toggle({ Name = 'enable', Flag = 'rage_enable' }):Keybind({ Flag = 'rage_enable_key', Mode = 'Toggle' })
+Main:Toggle({ Name = 'silent aim', Flag = 'rage_silent' })
+Main:Toggle({ Name = 'autowall', Flag = 'rage_autowall' })
+Main:Toggle({ Name = 'auto shoot', Flag = 'rage_autoshoot' })
+Main:Toggle({ Name = 'auto stop', Flag = 'rage_autostop' })
+Main:Dropdown({ Name = 'settings for', Items = { 'global', 'pistol', 'rifle', 'sniper', 'shotgun' }, Default = 'global', Flag = 'rage_settings_for' })
+Main:Toggle({ Name = 'multi point', Default = true, Flag = 'rage_multipoint' })
+Main:Slider({ Name = 'head scale', Indent = true, Min = 0, Max = 100, Default = 95, Suffix = '%', Flag = 'rage_head_scale' })
+Main:Slider({ Name = 'body scale', Indent = true, Min = 0, Max = 100, Default = 95, Suffix = '%', Flag = 'rage_body_scale' })
+Main:Slider({ Name = 'minimum hitchance', Min = 0, Max = 100, Default = 50, Suffix = '%', Flag = 'rage_hitchance' })
+Main:Slider({ Name = 'minimum damage', Min = 0, Max = 150, Default = 20, Flag = 'rage_damage' })
+Main:Toggle({ Name = 'damage override', Flag = 'rage_override' }):Keybind({ Flag = 'rage_override_key', Mode = 'Hold' })
+Main:Toggle({ Name = 'backtrack', Flag = 'rage_backtrack' })
+Main:Toggle({ Name = 'resolver', Flag = 'rage_resolver' })
+
+local Mods = RagebotMain:Section({ Name = 'mods', Side = 2 })
+Mods:Toggle({ Name = 'no spread', Flag = 'mod_spread' })
+Mods:Toggle({ Name = 'no recoil', Flag = 'mod_recoil' })
+Mods:Toggle({ Name = 'no gun kickback', Flag = 'mod_kickback' })
+Mods:Toggle({ Name = 'auto pistol', Default = true, Flag = 'mod_autopistol' })
+
+local RapidFire = Mods:Toggle({ Name = 'rapid fire', Flag = 'mod_rapidfire' })
+local RapidSettings = RapidFire:Settings({ Width = 150 })
+RapidSettings:Slider({ Name = 'fire rate', Min = 1, Max = 20, Default = 8, Flag = 'mod_rapidfire_rate' })
+RapidSettings:Toggle({ Name = 'only while holding', Flag = 'mod_rapidfire_hold' })
+
+local Logs = RagebotMain:Section({ Name = 'logs', Side = 2 })
+Logs:Toggle({ Name = 'hit logs', Flag = 'log_hits' })
+
+local Hitboxes = RagebotMain:Section({ Name = 'hitboxes', Side = 2 })
+Hitboxes:Dropdown({
+    Name = 'hitboxes',
+    Items = { 'head', 'chest', 'stomach', 'arms', 'legs', 'feet' },
+    Multi = true,
+    Default = { 'stomach', 'arms', 'legs', 'feet' },
+    Flag = 'rage_hitboxes',
+})
+Hitboxes:Dropdown({
+    Name = 'priority hitboxes',
+    Items = { 'none', 'head', 'chest', 'stomach' },
+    Default = 'none',
+    Flag = 'rage_priority',
+})
+
+-- ragebot > anti aim
+local Yaw = AntiAim:Section({ Name = 'anti aim', Side = 1 })
+Yaw:Toggle({ Name = 'enable', Flag = 'aa_enable' })
+Yaw:Dropdown({ Name = 'pitch', Items = { 'none', 'down', 'up', 'zero' }, Default = 'down', Flag = 'aa_pitch' })
+Yaw:Dropdown({ Name = 'yaw', Items = { 'backward', 'spin', 'jitter' }, Default = 'backward', Flag = 'aa_yaw' })
+Yaw:Slider({ Name = 'spin speed', Indent = true, Min = 1, Max = 100, Default = 30, Flag = 'aa_spin' })
+Yaw:Toggle({ Name = 'desync', Flag = 'aa_desync' })
+
+local Fake = AntiAim:Section({ Name = 'fake lag', Side = 2 })
+Fake:Toggle({ Name = 'enable', Flag = 'fl_enable' })
+Fake:Slider({ Name = 'amount', Min = 1, Max = 14, Default = 6, Flag = 'fl_amount' })
+
+-- other tabs
+local Settings = Configs:Section({ Name = 'settings', Side = 1 })
+Settings:Toggle({ Name = 'show watermark', Flag = 'ui_watermark' })
+Settings:Button({ Name = 'unload', Callback = function() Library:Unload() end })
+
+Library:Notification('loaded', 3)
+print(('Spectral loaded in %.2fs'):format(os.clock() - LoadingTick))
+
 return Library
-
-
-
-
